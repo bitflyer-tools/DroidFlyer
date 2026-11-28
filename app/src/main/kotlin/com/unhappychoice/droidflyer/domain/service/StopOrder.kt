@@ -1,6 +1,5 @@
 package com.unhappychoice.droidflyer.domain.service
 
-import com.unhappychoice.droidflyer.infrastructure.bitflyer.model.ChildOrderEvent
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.model.ParentOrder
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.model.ParentOrderEvent
 
@@ -46,7 +45,7 @@ internal data class StopChildVerification(
     val parent: ParentOrder,
     val parentEvent: ParentOrderEvent?,
     val childAcceptanceId: String?,
-    val childEvent: ChildOrderEvent?,
+    val childEventRevision: Long?,
     val channelGapCount: Int?,
     val childEventEvictionCount: Long
 )

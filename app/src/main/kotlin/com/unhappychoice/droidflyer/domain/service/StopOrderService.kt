@@ -56,7 +56,7 @@ internal class StopOrderService(
     private val waitingOrUnknown = setOf(StopOrderStatus.WAITING, StopOrderStatus.UNKNOWN)
     private val events = LinkedHashMap<String, ParentOrderEvent>()
     private var childEventEvictionCount = 0L
-    private val childEvents = LinkedHashMap<String, ChildOrderEvent>()
+    private val childEvents = LinkedHashMap<String, ChildEventEvidence>()
     private val childTerminations = LinkedHashMap<String, ChildOrderEvent>()
 
     fun switchAccount(client: APIClientV1?, guard: StopSubmissionGuard = StopSubmissionGuard.inMemory()) {
@@ -208,10 +208,7 @@ internal class StopOrderService(
         }
         updates.forEach { event ->
             val id = event.childOrderAcceptanceId
-            val previousEvent = childEvents[id]
-            if (previousEvent == null || event.isAtLeastAsRecentAs(previousEvent)) {
-                childEvents[id] = event
-            }
+            childEvents[id] = childEvents[id]?.record(event) ?: ChildEventEvidence(event)
             if (event.terminationStatus() == null) return@forEach
             val previous = childTerminations[id]
             if (previous == null || event.eventDate.toEventInstantNanos() >= previous.eventDate.toEventInstantNanos()) {
@@ -283,7 +280,7 @@ internal class StopOrderService(
         val recover = recoverOnRefresh || privateChannelsUnavailable || update >= Refresh.CHILD
         val previous = orders.value.associateBy { it.acceptanceId }
         val knownEvents = events.toMap()
-        val knownChildEvents = childEvents.toMap()
+        val childEventRevisions = childEvents.mapValues { (_, evidence) -> evidence.revision }
         val verificationEvictionCount = childEventEvictionCount
         val verificationGapCount = channelGapCount.takeIf { orderEventsReady }
         val canConfirmWaitingFromRest = canUseRestWaitingEvidence
@@ -334,7 +331,7 @@ internal class StopOrderService(
                             verification.channelGapCount == verificationGapCount && verification.parent == row &&
                             verification.parentEvent == parentEvent &&
                             verification.childEventEvictionCount == verificationEvictionCount &&
-                            verification.childEvent == verification.childAcceptanceId?.let(knownChildEvents::get) ->
+                            verification.childEventRevision == verification.childAcceptanceId?.let(childEventRevisions::get) ->
                             Observable.just(updated.copy(childVerification = verification))
                         needsReverification || updated.status == StopOrderStatus.TRIGGERED ||
                             updated.isPartiallyExecuted ||
@@ -345,7 +342,7 @@ internal class StopOrderService(
                                 val acceptanceId = childId?.takeIf(String::isNotBlank)
                                     ?: parentEvent?.childOrderAcceptanceId
                                 StopChildVerification(
-                                    row, parentEvent, acceptanceId, acceptanceId?.let(knownChildEvents::get),
+                                    row, parentEvent, acceptanceId, acceptanceId?.let(childEventRevisions::get),
                                     verificationGapCount, verificationEvictionCount
                                 ).takeIf { terminal }
                             }
@@ -497,12 +494,6 @@ internal class StopOrderService(
         parentOrderState == "ACTIVE" && size > 0 && outstandingSize == size &&
             executedSize == 0.0 && cancelSize == 0.0
 
-    private fun ChildOrderEvent.isAtLeastAsRecentAs(previous: ChildOrderEvent): Boolean {
-        val dateOrder = eventDate.toEventInstantNanos().compareTo(previous.eventDate.toEventInstantNanos())
-        if (dateOrder != 0) return dateOrder > 0
-        return !isExecution() || !previous.isExecution() || compareValues(execId, previous.execId) >= 0
-    }
-
     private fun ChildOrderEvent.terminationStatus(): StopOrderStatus? = when (eventType) {
         "CANCEL" -> StopOrderStatus.CANCELED
         "EXPIRE" -> StopOrderStatus.EXPIRED
@@ -540,6 +531,27 @@ internal class StopOrderService(
 
     private class Scan(val update: Refresh) {
         val invalidatedCancellations = mutableSetOf<String>()
+    }
+
+    private data class ChildEventEvidence(
+        val latestEvent: ChildOrderEvent,
+        val lastExecution: ChildOrderEvent? = latestEvent.takeIf { it.isExecution() },
+        val revision: Long = 1
+    ) {
+        fun record(event: ChildOrderEvent): ChildEventEvidence = when {
+            event == latestEvent -> this
+            event.isAtLeastAsRecentAs(latestEvent) ->
+                ChildEventEvidence(event, event.takeIf { it.isExecution() } ?: lastExecution, revision + 1)
+            event.isExecution() && event != lastExecution ->
+                copy(lastExecution = event, revision = revision + 1)
+            else -> this
+        }
+
+        private fun ChildOrderEvent.isAtLeastAsRecentAs(previous: ChildOrderEvent): Boolean {
+            val dateOrder = eventDate.toEventInstantNanos().compareTo(previous.eventDate.toEventInstantNanos())
+            if (dateOrder != 0) return dateOrder > 0
+            return !isExecution() || !previous.isExecution() || compareValues(execId, previous.execId) >= 0
+        }
     }
 
     private enum class Refresh { REGULAR, PARENT, CHILD, RECOVERY }
