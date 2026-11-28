@@ -326,18 +326,25 @@ class OrderFillNotificationServiceTest {
 
     @Test
     @Config(sdk = [36])
-    fun deniedNotificationPermissionStopsBeforeCheckingOrders() {
-        shadowOf(RuntimeEnvironment.getApplication()).denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
+    fun promotesThenStopsWithoutWatchingWhenNotificationPermissionIsRevokedAfterStartRequest() {
+        val application = RuntimeEnvironment.getApplication() as DroidFlyerApplication
+        val applicationShadow = shadowOf(application)
+        applicationShadow.grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        assertTrue(OrderFillNotificationService.notificationsAllowed(application))
+        OrderFillNotificationService.start(application)
+        val startIntent = applicationShadow.nextStartedService
+        applicationShadow.denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
         OrderFillNotificationService.openOrdersCheck = { error("Notifications are disabled") }
         OrderFillNotificationService.sessionFactory = { error("Notifications are disabled") }
 
         val controller = Robolectric.buildService(OrderFillNotificationService::class.java).create()
         try {
             val service = controller.get()
-            assertEquals(Service.START_NOT_STICKY, service.onStartCommand(startIntent(), 0, 1))
+            assertEquals(Service.START_NOT_STICKY, service.onStartCommand(startIntent, 0, 1))
             time.triggerActions()
             assertTrue(shadowOf(service).isStoppedBySelf)
-            assertTrue(shadowOf(service).lastForegroundNotification == null)
+            assertNotNull(shadowOf(service).lastForegroundNotification)
+            assertFalse(application.orderFillNotifications.running.value)
         } finally {
             controller.destroy()
         }

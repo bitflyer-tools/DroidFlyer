@@ -39,19 +39,20 @@ class OrderFillNotificationService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         latestStartId = startId
-        if (intent?.action != ACTION_START || !notificationsAllowed(this)) {
+        if (intent?.action != ACTION_START) {
             stopWatching(startId)
             return START_NOT_STICKY
         }
 
         createNotificationChannels()
+        val app = application as DroidFlyerApplication
+        val notifications = app.orderFillNotifications
+        // A foreground start must be promoted even if notification access was lost after the request.
+        startForeground(SERVICE_NOTIFICATION_ID, monitoringNotification(notifications.subscriptionsReady.value))
         if (!notificationsAllowed(this)) {
             stopWatching(startId)
             return START_NOT_STICKY
         }
-        val app = application as DroidFlyerApplication
-        val notifications = app.orderFillNotifications
-        startForeground(SERVICE_NOTIFICATION_ID, monitoringNotification(notifications.subscriptionsReady.value))
         if (orderChecks == null) {
             notifications.running.value = true
             watchOpenOrders(app)
