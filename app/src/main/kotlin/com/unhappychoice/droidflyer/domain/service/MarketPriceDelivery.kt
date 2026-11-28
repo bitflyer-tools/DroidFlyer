@@ -1,7 +1,7 @@
 package com.unhappychoice.droidflyer.domain.service
 
-import io.reactivex.Observable
-import io.reactivex.Scheduler
+import io.reactivex.rxjava3.core.Observable
+import io.reactivex.rxjava3.core.Scheduler
 import java.util.concurrent.atomic.AtomicReference
 
 internal fun Observable<MarketPrice>.observeMarketPricesOn(scheduler: Scheduler): Observable<MarketPrice> =
