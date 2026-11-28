@@ -143,6 +143,52 @@ class OrderFillNotificationServiceTest {
     }
 
     @Test
+    fun showsConnectingUntilBothSubscriptionsAreAcknowledgedOnEachConnection() {
+        val application = RuntimeEnvironment.getApplication() as DroidFlyerApplication
+        val preference = testAPITokenPreference(application)
+        preference.save(APICredentials("key", "secret"))
+        val gson = GsonBuilder().setFieldNamingPolicy(FieldNamingPolicy.LOWER_CASE_WITH_UNDERSCORES).create()
+        val account = TestSocket(autoAcknowledgeSubscriptions = false)
+        OrderFillNotificationService.openOrdersCheck = { Observable.just(OrderStatus.ACTIVE) }
+        OrderFillNotificationService.sessionFactory = {
+            RealtimeSession(RealtimeClient(gson, preference, TestSocket(), publicFeed = false) { account })
+        }
+
+        val controller = Robolectric.buildService(OrderFillNotificationService::class.java).create()
+        try {
+            val service = controller.get()
+            val notifications = shadowOf(service.getSystemService(NotificationManager::class.java))
+            fun assertStatus(ready: Boolean, titleId: Int) {
+                time.triggerActions()
+                assertTrue(application.orderFillNotifications.running.value)
+                assertEquals(ready, application.orderFillNotifications.subscriptionsReady.value)
+                assertEquals(
+                    service.getString(titleId),
+                    notifications.allNotifications.single().extras.getCharSequence(Notification.EXTRA_TITLE)
+                )
+            }
+
+            service.onStartCommand(startIntent(), 0, 1)
+            repeat(2) { connection ->
+                assertStatus(false, R.string.order_fill_service_connecting)
+                account.authenticate()
+                assertStatus(false, R.string.order_fill_service_connecting)
+                account.acknowledgeSubscription("child_order_events")
+                assertStatus(false, R.string.order_fill_service_connecting)
+                account.acknowledgeSubscription("parent_order_events")
+                assertStatus(true, R.string.order_fill_service_notification_title)
+                if (connection == 0) {
+                    account.loseConnection()
+                    assertStatus(false, R.string.order_fill_service_connecting)
+                    account.connect()
+                }
+            }
+        } finally {
+            controller.destroy()
+        }
+    }
+
+    @Test
     fun notifiesWhenInitialConnectionTimesOut() {
         assertConnectionTimeout { account ->
             account.rejectAuthentication()
@@ -599,9 +645,11 @@ class OrderFillNotificationServiceTest {
 
     private fun startIntent(): Intent = Intent().setAction(OrderFillNotificationService.ACTION_START)
 
-    private class TestSocket : Socket(Manager(), "/", Manager.Options()) {
+    private class TestSocket(private val autoAcknowledgeSubscriptions: Boolean = true) :
+        Socket(Manager(), "/", Manager.Options()) {
         private var open = false
         private var ack: Ack? = null
+        private val subscriptionAcks = mutableMapOf<String, Ack>()
         var authKey: String? = null
             private set
 
@@ -615,9 +663,16 @@ class OrderFillNotificationServiceTest {
                 ack = args.last() as Ack
                 authKey = (args.first() as JSONObject).getString("api_key")
             }
-            if (event == "subscribe") (args.last() as Ack).call(JSONObject.NULL)
+            if (event == "subscribe") {
+                val channel = args.first() as String
+                subscriptionAcks[channel] = args.last() as Ack
+                if (autoAcknowledgeSubscriptions) acknowledgeSubscription(channel)
+            }
             return this
         }
+
+        fun acknowledgeSubscription(channel: String) =
+            checkNotNull(subscriptionAcks.remove(channel)).call(JSONObject.NULL)
 
         fun authenticate() = checkNotNull(ack).call(JSONObject.NULL)
 

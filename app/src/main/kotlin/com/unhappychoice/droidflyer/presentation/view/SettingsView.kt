@@ -47,6 +47,9 @@ class SettingsView(context: Context?, attr: AttributeSet?) : BaseView(context, a
         presenter.monitoring.asObservable()
             .subscribeNext { updateNotificationButtons(presenter.accountLinked.value) }
             .addTo(bag)
+        presenter.subscriptionsReady.asObservable()
+            .subscribeNext { updateNotificationButtons(presenter.accountLinked.value) }
+            .addTo(bag)
         binding.enableNotificationsButton.clicks()
             .subscribeNext {
                 if (binding.enableNotificationsButton.isVisible) onNotificationButtonClicked()
@@ -119,6 +122,8 @@ class SettingsView(context: Context?, attr: AttributeSet?) : BaseView(context, a
             accountLinked && !presenter.monitoring.value && needsNotificationPermission()
         binding.enableNotificationsButton.setText(
             when {
+                presenter.monitoring.value && !presenter.subscriptionsReady.value ->
+                    R.string.stop_order_monitoring_connecting
                 presenter.monitoring.value -> R.string.stop_order_monitoring
                 !OrderFillNotificationService.notificationsAllowed(context) -> R.string.enable_order_notifications
                 else -> R.string.start_order_monitoring

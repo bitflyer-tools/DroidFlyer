@@ -129,6 +129,12 @@ class SettingsViewTest {
             assertEquals(View.VISIBLE, settings.enableNotificationsButton.visibility)
             assertEquals(host.getString(R.string.start_order_monitoring), settings.enableNotificationsButton.text)
             settings.enableNotificationsButton.performClick()
+            assertEquals(host.getString(R.string.stop_order_monitoring_connecting), settings.enableNotificationsButton.text)
+            host.subscriptionsReady.value = true
+            assertEquals(host.getString(R.string.stop_order_monitoring), settings.enableNotificationsButton.text)
+            host.subscriptionsReady.value = false
+            assertEquals(host.getString(R.string.stop_order_monitoring_connecting), settings.enableNotificationsButton.text)
+            host.subscriptionsReady.value = true
             assertEquals(host.getString(R.string.stop_order_monitoring), settings.enableNotificationsButton.text)
             settings.enableNotificationsButton.performClick()
             assertEquals(host.getString(R.string.start_order_monitoring), settings.enableNotificationsButton.text)
@@ -452,6 +458,7 @@ class SettingsViewTest {
                 .withService(BundleServiceRunner.SERVICE_NAME, BundleServiceRunner())
                 .build("settings_test")
         }
+        val subscriptionsReady = Variable(false)
         private val di by lazy {
             val preference = testAPITokenPreference(this).apply {
                 if (startLinked) save(APICredentials("stored-key", "stored-secret"))
@@ -475,6 +482,7 @@ class SettingsViewTest {
                 accountPreference = CryptoCfdAccountPreference(this),
                 requestNotificationPermission = { notificationPermissionRequests++ },
                 monitoring = monitoring,
+                subscriptionsReady = subscriptionsReady,
                 toggleMonitoring = { monitoring.value = !monitoring.value }
             )
             DI { bindInstance { presenter } }

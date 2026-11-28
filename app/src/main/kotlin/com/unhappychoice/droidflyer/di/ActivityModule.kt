@@ -38,6 +38,7 @@ fun activityModule(activity: MainActivity) = DI.Module("activity") {
             accountPreference = instance(),
             requestNotificationPermission = activity::requestNotificationPermission,
             monitoring = notifications.running,
+            subscriptionsReady = notifications.subscriptionsReady,
             toggleMonitoring = {
                 if (notifications.running.value) notifications.stopMonitoring() else notifications.startMonitoring()
             }

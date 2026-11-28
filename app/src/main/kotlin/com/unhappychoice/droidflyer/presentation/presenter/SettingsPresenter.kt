@@ -26,6 +26,7 @@ class SettingsPresenter internal constructor(
     internal val accountPreference: CryptoCfdAccountPreference,
     internal val requestNotificationPermission: () -> Unit = {},
     internal val monitoring: Variable<Boolean> = Variable(false),
+    internal val subscriptionsReady: Variable<Boolean> = Variable(false),
     internal val toggleMonitoring: () -> Unit = {}
 ) : ViewPresenter<SettingsView>() {
     val key: Variable<String> = Variable("")

@@ -2,6 +2,7 @@ package com.unhappychoice.droidflyer
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -48,10 +49,11 @@ class OrderFillNotificationService : Service() {
             stopWatching(startId)
             return START_NOT_STICKY
         }
-        startForeground(SERVICE_NOTIFICATION_ID, watchingNotification())
+        val app = application as DroidFlyerApplication
+        val notifications = app.orderFillNotifications
+        startForeground(SERVICE_NOTIFICATION_ID, monitoringNotification(notifications.subscriptionsReady.value))
         if (orderChecks == null) {
-            val app = application as DroidFlyerApplication
-            app.orderFillNotifications.running.value = true
+            notifications.running.value = true
             watchOpenOrders(app)
         }
         return START_NOT_STICKY
@@ -83,6 +85,7 @@ class OrderFillNotificationService : Service() {
         session?.close()
         session = null
         parentAccessWarningShown = false
+        (application as DroidFlyerApplication).orderFillNotifications.subscriptionsReady.value = false
     }
 
     private fun watchOpenOrders(app: DroidFlyerApplication) {
@@ -104,6 +107,7 @@ class OrderFillNotificationService : Service() {
             .observeOn(androidMainThreadScheduler())
             .filter { it.isCurrent() }
             .distinctUntilChanged { it.value }
+            .doOnNext { updateMonitoringStatus(app, it.value) }
             .switchMap { availability ->
                 if (availability.value) checkUntilIdle(app, availability)
                 else Observable.timer(CONNECTION_TIMEOUT_SECONDS, TimeUnit.SECONDS, androidMainThreadScheduler())
@@ -190,14 +194,24 @@ class OrderFillNotificationService : Service() {
         else -> null
     }
 
-    private fun watchingNotification() =
-        NotificationCompat.Builder(this, SERVICE_CHANNEL_ID)
+    private fun updateMonitoringStatus(app: DroidFlyerApplication, ready: Boolean) {
+        app.orderFillNotifications.subscriptionsReady.value = ready
+        if (notificationsAllowed(this)) {
+            getSystemService(NotificationManager::class.java)
+                .notify(SERVICE_NOTIFICATION_ID, monitoringNotification(ready))
+        }
+    }
+
+    private fun monitoringNotification(ready: Boolean): Notification {
+        val title = if (ready) R.string.order_fill_service_notification_title else R.string.order_fill_service_connecting
+        return NotificationCompat.Builder(this, SERVICE_CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle(getString(R.string.order_fill_service_notification_title))
+            .setContentTitle(getString(title))
             .setContentIntent(openAppIntent())
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setOngoing(true)
             .build()
+    }
 
     private fun openAppIntent(): PendingIntent {
         val intent = Intent(this, MainActivity::class.java)

@@ -15,6 +15,7 @@ internal class OrderFillNotificationController(
     private val setRunning: (Boolean) -> Unit
 ) {
     val running = Variable(false)
+    val subscriptionsReady = Variable(false)
 
     fun observeUnlink(): Disposable = preference.accountUnlinked
         .observeOn(androidMainThreadScheduler())
@@ -37,6 +38,7 @@ internal class OrderFillNotificationController(
         if (!running.value) return
         setRunning(false)
         running.value = false
+        subscriptionsReady.value = false
     }
 
     fun stopIfNotificationsDisabled() {
