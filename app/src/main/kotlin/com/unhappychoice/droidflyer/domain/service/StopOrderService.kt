@@ -208,7 +208,10 @@ internal class StopOrderService(
         }
         updates.forEach { event ->
             val id = event.childOrderAcceptanceId
-            childEvents[id] = event
+            val previousEvent = childEvents[id]
+            if (previousEvent == null || event.isAtLeastAsRecentAs(previousEvent)) {
+                childEvents[id] = event
+            }
             if (event.terminationStatus() == null) return@forEach
             val previous = childTerminations[id]
             if (previous == null || event.eventDate.toEventInstantNanos() >= previous.eventDate.toEventInstantNanos()) {
@@ -493,6 +496,12 @@ internal class StopOrderService(
     private fun ParentOrder.isFullyOutstanding(): Boolean =
         parentOrderState == "ACTIVE" && size > 0 && outstandingSize == size &&
             executedSize == 0.0 && cancelSize == 0.0
+
+    private fun ChildOrderEvent.isAtLeastAsRecentAs(previous: ChildOrderEvent): Boolean {
+        val dateOrder = eventDate.toEventInstantNanos().compareTo(previous.eventDate.toEventInstantNanos())
+        if (dateOrder != 0) return dateOrder > 0
+        return !isExecution() || !previous.isExecution() || compareValues(execId, previous.execId) >= 0
+    }
 
     private fun ChildOrderEvent.terminationStatus(): StopOrderStatus? = when (eventType) {
         "CANCEL" -> StopOrderStatus.CANCELED

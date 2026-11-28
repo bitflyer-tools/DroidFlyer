@@ -1340,6 +1340,28 @@ class StopOrderServiceTest {
     }
 
     @Test
+    fun canceledStopRereadsChildWhenNewExecutionIsFollowedByReplay() {
+        val service = service()
+        parentState = "CANCELED"
+        executedSize = 0.003
+        childOrders = marketChild(0.005, "CANCELED")
+        val originalExecution = childExecution()
+        service.onChildEvents(listOf(originalExecution))
+        service.refresh()
+        serviceScheduler.advanceTimeBy(32, SECONDS)
+        assertEquals(0.005, service.orders.value.single().parent.executedSize, 0.0)
+
+        childOrders = marketChild(0.006, "CANCELED")
+        service.onChildEvents(listOf(originalExecution.copy(execId = 2), originalExecution))
+        requests.clear()
+        service.onChildUpdates()
+        serviceScheduler.advanceTimeBy(32, SECONDS)
+
+        assertEquals(1, stopReadPaths().count { it == "/v1/me/getchildorders" })
+        assertEquals(0.006, service.orders.value.single().parent.executedSize, 0.0)
+    }
+
+    @Test
     fun terminalStopRereadsActiveChildAfterExecutionEventPrecedesRestUpdate() {
         val service = service()
         parentState = "CANCELED"
