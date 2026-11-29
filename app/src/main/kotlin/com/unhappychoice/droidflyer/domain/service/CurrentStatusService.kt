@@ -226,23 +226,35 @@ class CurrentStatusService internal constructor(
         Observable.defer {
             visibility.distinctUntilChanged()
                 .switchMap { visible ->
-                    if (visible) {
-                        Observable.merge(pollFunding().map(::updateFundingStatus), expiryTicks())
-                            .startWithItem(unexpiredFundingStatus())
-                    } else {
-                        Observable.empty()
-                    }
+                    if (visible) visibleFunding() else Observable.empty()
                 }
-                .map { unexpiredFundingStatus() }
                 .startWithItem(unexpiredFundingStatus())
                 .distinctUntilChanged()
         }
 
-    private fun updateFundingStatus(update: FundingStatus): FundingStatus {
+    private fun visibleFunding(): Observable<FundingStatus> =
+        pollFunding()
+            .doOnNext(::updateFundingStatus)
+            .map { unexpiredFundingStatus() }
+            .startWithItem(unexpiredFundingStatus())
+            .publish { statuses -> Observable.merge(fundingExpiry(statuses), statuses) }
+
+    private fun fundingExpiry(statuses: Observable<FundingStatus>): Observable<FundingStatus> =
+        statuses
+            .distinctUntilChanged { previous, next ->
+                previous.funding?.settlementMillis == next.funding?.settlementMillis
+            }
+            .switchMap { status ->
+                val settlement = status.funding?.settlementMillis ?: return@switchMap Observable.empty()
+                Observable.timer(settlement - now(), TimeUnit.MILLISECONDS, androidMainThreadScheduler())
+                    .map { unexpiredFundingStatus() }
+            }
+
+    private fun updateFundingStatus(update: FundingStatus) {
         do {
             val previous = fundingStatus.get()
             val next = if (update.funding != null) update else previous.copy(stale = previous.funding != null)
-            if (fundingStatus.compareAndSet(previous, next)) return next
+            if (fundingStatus.compareAndSet(previous, next)) return
         } while (true)
     }
 
@@ -251,11 +263,6 @@ class CurrentStatusService internal constructor(
         val funding = status.funding
         return if (funding != null && funding.isExpired(now())) status.copy(funding = null) else status
     }
-
-    private fun expiryTicks(): Observable<FundingStatus> =
-        Observable.interval(1, TimeUnit.SECONDS)
-            .observeOn(androidMainThreadScheduler())
-            .map { unexpiredFundingStatus() }
 
     private fun pollFunding(): Observable<FundingStatus> =
         Observable.defer { apiClient.getFundingRate("FX_BTC_JPY") }

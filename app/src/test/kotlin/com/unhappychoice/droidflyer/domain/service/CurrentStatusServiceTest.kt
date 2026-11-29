@@ -15,6 +15,8 @@ import com.unhappychoice.droidflyer.presentation.presenter.OrderPresenter
 import com.unhappychoice.droidflyer.presentation.presenter.OrdersPresenter
 import io.reactivex.rxjava3.core.Completable
 import io.reactivex.rxjava3.core.Observable
+import io.reactivex.rxjava3.core.Scheduler
+import io.reactivex.rxjava3.disposables.Disposable
 import io.reactivex.rxjava3.plugins.RxJavaPlugins
 import io.reactivex.rxjava3.android.plugins.RxAndroidPlugins
 import io.reactivex.rxjava3.schedulers.Schedulers
@@ -41,6 +43,28 @@ import org.mockito.Mockito.`when`
 
 class CurrentStatusServiceTest {
     private val scheduler = TestScheduler()
+    private val mainTimers = mutableListOf<Pair<Long, Disposable>>()
+    private var mainWorkerTasks = 0
+    private val mainScheduler = object : Scheduler() {
+        override fun createWorker(): Worker {
+            val worker = scheduler.createWorker()
+            return object : Worker() {
+                override fun schedule(run: Runnable, delay: Long, unit: TimeUnit): Disposable {
+                    mainWorkerTasks++
+                    return worker.schedule(run, delay, unit)
+                }
+
+                override fun dispose() = worker.dispose()
+
+                override fun isDisposed(): Boolean = worker.isDisposed
+            }
+        }
+
+        override fun scheduleDirect(run: Runnable, delay: Long, unit: TimeUnit): Disposable =
+            scheduler.scheduleDirect(run, delay, unit).also { task ->
+                if (delay > 0) mainTimers.add(scheduler.now(MILLISECONDS) + unit.toMillis(delay) to task)
+            }
+    }
     private val responses = PublishSubject.create<Board>()
     private val snapshots = PublishSubject.create<Board>()
     private val deltas = PublishSubject.create<Board>()
@@ -56,7 +80,8 @@ class CurrentStatusServiceTest {
     private val api = mock(APIClientV1::class.java)
     private lateinit var service: CurrentStatusService
     private var boardRequests = 0
-    private var now = 1713186000000L - TimeUnit.HOURS.toMillis(1)
+    private val now: Long
+        get() = 1713186000000L - TimeUnit.HOURS.toMillis(1) + scheduler.now(MILLISECONDS)
 
     @Before
     fun setUp() {
@@ -64,7 +89,7 @@ class CurrentStatusServiceTest {
         RxJavaPlugins.setComputationSchedulerHandler { scheduler }
         RxJavaPlugins.setSingleSchedulerHandler { scheduler }
         RxAndroidPlugins.setInitMainThreadSchedulerHandler { Schedulers.trampoline() }
-        RxAndroidPlugins.setMainThreadSchedulerHandler { scheduler }
+        RxAndroidPlugins.setMainThreadSchedulerHandler { mainScheduler }
 
         `when`(api.getBoard("FX_BTC_JPY"))
             .thenReturn(responses.take(1).doOnSubscribe { boardRequests++ })
@@ -266,30 +291,61 @@ class CurrentStatusServiceTest {
     }
 
     @Test
-    fun fundingBecomesUnavailableAtSettlementTimeWhileVisibleThenRestoresOnAFutureQuote() {
-        val settlementMillis = now + TimeUnit.MINUTES.toMillis(5)
-        val futureSettlementMillis = settlementMillis + TimeUnit.HOURS.toMillis(8)
-        val expiringQuote = FundingRate(BigDecimal.ZERO, settlementDate(settlementMillis))
-        val futureQuote = FundingRate(BigDecimal("-0.001"), settlementDate(futureSettlementMillis))
-        `when`(api.getFundingRate("FX_BTC_JPY")).thenReturn(Observable.just(expiringQuote), Observable.just(futureQuote))
+    fun fundingSchedulesNoExpiryWithoutAQuoteAndExpiresOnceAtSettlement() {
+        val settlementDelay = TimeUnit.SECONDS.toMillis(90)
+        val settlementMillis = now + settlementDelay
+        val quote = FundingRate(BigDecimal.ZERO, settlementDate(settlementMillis))
+        `when`(api.getFundingRate("FX_BTC_JPY")).thenReturn(Observable.error(IOException("Offline")), Observable.just(quote))
         val visible = PublishSubject.create<Boolean>()
         val funding = service.observeFunding(visible).test()
 
         visible.onNext(true)
         scheduler.triggerActions()
-        funding.assertValueAt(funding.values().lastIndex, FundingStatus(NextFunding(BigDecimal.ZERO, settlementMillis)))
-        verify(api, times(1)).getFundingRate("FX_BTC_JPY")
+        val tasksWhileAbsent = mainWorkerTasks
+        scheduler.advanceTimeBy(59, TimeUnit.SECONDS)
+        funding.assertValue(FundingStatus())
+        assertTrue(mainTimers.isEmpty())
+        assertEquals(tasksWhileAbsent, mainWorkerTasks)
 
-        now = settlementMillis
         scheduler.advanceTimeBy(1, TimeUnit.SECONDS)
-        funding.assertValueAt(funding.values().lastIndex, FundingStatus())
-        verify(api, times(1)).getFundingRate("FX_BTC_JPY")
+        val available = FundingStatus(NextFunding(BigDecimal.ZERO, settlementMillis))
+        assertEquals(settlementDelay, mainTimers.single().first)
+        val tasksWithQuote = mainWorkerTasks
+        scheduler.advanceTimeTo(settlementDelay - 1, MILLISECONDS)
+        funding.assertValues(FundingStatus(), available)
+        assertEquals(tasksWithQuote, mainWorkerTasks)
+
+        scheduler.advanceTimeBy(1, MILLISECONDS)
+        funding.assertValues(FundingStatus(), available, FundingStatus())
+        assertEquals(1, mainTimers.size)
+        verify(api, times(2)).getFundingRate("FX_BTC_JPY")
+        funding.dispose()
+    }
+
+    @Test
+    fun fundingKeepsTheTimerForTheSameSettlementAndCancelsItForAReplacement() {
+        val originalDelay = TimeUnit.SECONDS.toMillis(150)
+        val updatedDelay = TimeUnit.SECONDS.toMillis(165)
+        val original = FundingRate(BigDecimal.ZERO, settlementDate(now + originalDelay))
+        val updated = FundingRate(BigDecimal.ONE, settlementDate(now + updatedDelay))
+        `when`(api.getFundingRate("FX_BTC_JPY")).thenReturn(
+            Observable.just(original), Observable.just(original.copy(ratio = BigDecimal.ONE)), Observable.just(updated)
+        )
+        val funding = service.observeFunding(Observable.just(true)).test()
+        scheduler.triggerActions()
+        val originalTimer = mainTimers.single().second
 
         scheduler.advanceTimeBy(1, TimeUnit.MINUTES)
-        funding.assertValueAt(
-            funding.values().lastIndex,
-            FundingStatus(NextFunding(BigDecimal("-0.001"), futureSettlementMillis))
-        )
+        assertEquals(1, mainTimers.size)
+        assertFalse(originalTimer.isDisposed)
+        scheduler.advanceTimeBy(1, TimeUnit.MINUTES)
+        assertTrue(originalTimer.isDisposed)
+        assertEquals(listOf(originalDelay, updatedDelay), mainTimers.map { it.first })
+
+        scheduler.advanceTimeTo(originalDelay, MILLISECONDS)
+        funding.assertValueAt(3, FundingStatus(updated.toNextFunding())).assertValueCount(4)
+        scheduler.advanceTimeTo(updatedDelay, MILLISECONDS)
+        funding.assertValueAt(4, FundingStatus()).assertValueCount(5)
         funding.dispose()
     }
 
@@ -307,11 +363,12 @@ class CurrentStatusServiceTest {
         funding.assertValueAt(funding.values().lastIndex, FundingStatus(NextFunding(BigDecimal.ZERO, settlementMillis)))
 
         visible.onNext(false)
-        now = settlementMillis
+        assertTrue(mainTimers.single().second.isDisposed)
+        scheduler.advanceTimeBy(10, TimeUnit.MINUTES)
+        funding.assertValueCount(2)
         visible.onNext(true)
+        funding.assertValueAt(2, FundingStatus()).assertValueCount(3)
         scheduler.triggerActions()
-
-        funding.assertValueAt(funding.values().lastIndex, FundingStatus())
         assertTrue(pendingPoll.hasObservers())
         funding.dispose()
     }
