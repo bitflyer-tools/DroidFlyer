@@ -1,6 +1,7 @@
 package com.unhappychoice.droidflyer.di
 
 import android.os.SystemClock
+import com.unhappychoice.droidflyer.DroidFlyerApplication
 import com.unhappychoice.droidflyer.MainActivity
 import com.unhappychoice.droidflyer.domain.service.CurrentStatusService
 import com.unhappychoice.droidflyer.domain.service.StopSubmissionGuard
@@ -32,7 +33,17 @@ fun activityModule(activity: MainActivity) = DI.Module("activity") {
         }
     }
     bindSingleton<SettingsPresenter> {
-        SettingsPresenter(instance(), instance(), accountPreference = instance())
+        val notifications = (activity.application as DroidFlyerApplication).orderFillNotifications
+        SettingsPresenter(
+            instance(), instance(),
+            accountPreference = instance(),
+            requestNotificationPermission = activity::requestNotificationPermission,
+            monitoring = notifications.running,
+            subscriptionsReady = notifications.subscriptionsReady,
+            toggleMonitoring = {
+                if (notifications.running.value) notifications.stopMonitoring() else notifications.startMonitoring()
+            }
+        )
     }
     bindSingleton<ChartPresenter> {
         ChartPresenter(SystemClock::elapsedRealtimeNanos, instance<APIClientV1>()::getExecutionPrices)
@@ -44,6 +55,7 @@ fun activityModule(activity: MainActivity) = DI.Module("activity") {
     bindSingleton<LimitOrderPresenter> {
         LimitOrderPresenter(instance<CurrentStatusService>(), accountPreference = instance(), activity.resources, activity::showSnackbar)
     }
+    bindSingleton<StopOrderPresenter> { StopOrderPresenter(activity.resources, activity::showSnackbar) }
     bindSingleton<OrdersPresenter> { OrdersPresenter(instance()) }
     bindSingleton<AlertsPresenter> { AlertsPresenter(instance()) { PriceAlertService.start(activity) } }
 }
