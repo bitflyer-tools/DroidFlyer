@@ -99,6 +99,8 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    internal fun setOrderFeedActive(active: Boolean) = realtimeSession.value.setPublicFeedActive(active)
+
     internal fun updateBottomNavigation(screen: Screen) {
         val itemId = bottomNavigationScreens.entries.firstOrNull { it.value == screen }?.key ?: return
         binding.bottomNavigation.menu.findItem(itemId).isChecked = true

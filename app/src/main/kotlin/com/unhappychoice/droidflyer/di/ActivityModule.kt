@@ -23,7 +23,7 @@ import org.kodein.di.instance
 fun activityModule(activity: MainActivity) = DI.Module("activity") {
     bindProvider<MainActivity> { activity }
     bindSingleton<StopSubmissionPreference> { StopSubmissionPreference(activity.applicationContext) }
-    bindSingleton<RealtimeClient> { RealtimeClient(instance(), instance()) }
+    bindSingleton<RealtimeClient> { RealtimeClient(instance(), instance(), publicFeed = false, startPrivate = true) }
     bind<CurrentStatusService> {
         eagerSingleton {
             CurrentStatusService(
