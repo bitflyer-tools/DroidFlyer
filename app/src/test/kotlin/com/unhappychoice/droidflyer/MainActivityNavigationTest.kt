@@ -184,6 +184,7 @@ class MainActivityNavigationTest {
             drainStatusRequests()
             requests.clear()
             activity.tapTab(R.id.orderIcon)
+            assertTrue(activity.orderVisible.value)
             polling.triggerActions()
             drainStatusRequests()
             assertEquals(statusRead, requests)
@@ -191,6 +192,7 @@ class MainActivityNavigationTest {
                 val order = activity.binding.containerView.getChildAt(0)
                 requests.clear()
                 controller.pause().stop()
+                assertFalse(activity.orderVisible.value)
                 assertTrue(order.isAttachedToWindow)
                 assertSame(order, activity.binding.containerView.getChildAt(0))
                 polling.advanceTimeBy(13, TimeUnit.SECONDS)
@@ -198,6 +200,7 @@ class MainActivityNavigationTest {
                 assertTrue(requests.isEmpty())
 
                 controller.restart().resume()
+                assertTrue(activity.orderVisible.value)
                 assertDestination(activity, R.id.orderIcon, OrderView::class.java, 2)
                 polling.triggerActions()
                 drainStatusRequests()
@@ -214,6 +217,7 @@ class MainActivityNavigationTest {
 
             requests.clear()
             activity.tapTab(R.id.chartIcon)
+            assertFalse(activity.orderVisible.value)
             polling.advanceTimeBy(12, TimeUnit.SECONDS)
             drainStatusRequests()
             assertTrue(requests.isEmpty())

@@ -10,6 +10,8 @@ import com.google.gson.GsonBuilder
 import com.unhappychoice.droidflyer.R
 import com.unhappychoice.droidflyer.domain.service.CurrentStatusService
 import com.unhappychoice.droidflyer.domain.service.MarketPrice
+import com.unhappychoice.droidflyer.domain.service.PriceAlert
+import com.unhappychoice.droidflyer.domain.service.PriceAlertDirection
 import com.unhappychoice.droidflyer.domain.service.StopOrderService
 import com.unhappychoice.droidflyer.domain.service.StopOrderService.CancellationFailure
 import com.unhappychoice.droidflyer.domain.service.StopOrderStatus
@@ -29,14 +31,17 @@ import com.unhappychoice.droidflyer.infrastructure.bitflyer.model.ParentOrderDet
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.model.ParentOrderParameter
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.model.Position
 import com.unhappychoice.droidflyer.infrastructure.preference.APICredentials
+import com.unhappychoice.droidflyer.infrastructure.preference.PriceAlertPreference
 import com.unhappychoice.droidflyer.infrastructure.preference.StopSubmissionPreference
 import com.unhappychoice.droidflyer.infrastructure.preference.testAPITokenPreference
+import com.unhappychoice.droidflyer.infrastructure.service.PriceAlertMonitor
 import com.unhappychoice.droidflyer.presentation.view.CurrentStatusView
 import io.reactivex.rxjava3.core.Observable
 import io.reactivex.rxjava3.plugins.RxJavaPlugins
 import io.reactivex.rxjava3.android.plugins.RxAndroidPlugins
 import io.reactivex.rxjava3.schedulers.Schedulers
 import io.reactivex.rxjava3.schedulers.TestScheduler
+import io.reactivex.rxjava3.subjects.BehaviorSubject
 import io.reactivex.rxjava3.subjects.PublishSubject
 import io.socket.client.AckWithTimeout
 import io.socket.client.Manager
@@ -84,6 +89,7 @@ class RealtimeClientTest {
     private val authentication = TestScheduler()
     private val gson = GsonBuilder().setFieldNamingPolicy(FieldNamingPolicy.LOWER_CASE_WITH_UNDERSCORES).create()
     private val socket = RecordingSocket()
+    private val executionSocket = RecordingSocket()
     private val accountSockets = mutableListOf<RecordingSocket>()
     private val preference = testAPITokenPreference(RuntimeEnvironment.getApplication())
 
@@ -100,10 +106,9 @@ class RealtimeClientTest {
     @Test
     fun priceAlertFeedSubscribesOnlyToExecutionsAcrossReconnects() {
         preference.save(APICredentials("key", "secret"))
-        val feed = CryptoCfdExecutionFeed(gson, socket)
+        val feed = CryptoCfdExecutionFeed(gson) { socket }
         val updates = feed.events.test()
 
-        feed.connect()
         authentication.triggerActions()
         socket.receive(Socket.EVENT_CONNECT)
         socket.receive(CRYPTO_CFD_EXECUTIONS_CHANNEL, JSONArray("""[{"price":12000000.0}]"""))
@@ -118,11 +123,79 @@ class RealtimeClientTest {
             .assertValueAt(1, Event.Disconnected)
             .assertValueAt(2) { it is Event.Executions && it.batch.single().price == 13_000_000.0 }
 
-        feed.disconnect()
+        updates.dispose()
         socket.receive(Socket.EVENT_CONNECT)
         socket.receive(CRYPTO_CFD_EXECUTIONS_CHANNEL, JSONArray("""[{"price":12000000.0}]"""))
         assertEquals(2, socket.subscriptions.size)
         updates.assertValueCount(3)
+    }
+
+    @Test
+    fun sharesExecutionsUntilBothOrderAndAlertMonitoringStop() {
+        val feed = CryptoCfdExecutionFeed(gson) { executionSocket }
+        val client = createClient(feed)
+        val orderVisible = BehaviorSubject.createDefault(false)
+        val clock = TestScheduler()
+        RxAndroidPlugins.setMainThreadSchedulerHandler { clock }
+        val api = mock<APIClientV1>()
+        whenever(api.getBoard("FX_BTC_JPY")).thenReturn(Observable.empty())
+        val status = CurrentStatusService(api, client, null, executionVisibility = orderVisible)
+        val alerts = PriceAlertPreference(RuntimeEnvironment.getApplication())
+        val triggered = mutableListOf<PriceAlert>()
+        val alert = requireNotNull(alerts.add(100, PriceAlertDirection.ABOVE))
+        val monitor = PriceAlertMonitor(alerts, feed.events) { triggered.add(it) }
+        try {
+            executionSocket.receive(Socket.EVENT_CONNECT)
+            orderVisible.onNext(true)
+            assertEquals(1, executionSocket.connectCalls)
+            assertEquals(listOf(CRYPTO_CFD_EXECUTIONS_CHANNEL), executionSocket.subscriptions)
+
+            publishExecutionPrices("""[{"id":1,"price":90}]""")
+            clock.triggerActions()
+            assertEquals(MarketPrice(90.0), status.currentPrice.value)
+
+            var payloadReads = 0
+            val reversingBatch = object : JSONArray("""[{"id":3,"price":95},{"id":2,"price":110}]""") {
+                override fun toString(): String {
+                    payloadReads++
+                    return super.toString()
+                }
+            }
+            executionSocket.receive(CRYPTO_CFD_EXECUTIONS_CHANNEL, reversingBatch)
+            clock.advanceTimeBy(300, MILLISECONDS)
+            assertEquals(1, payloadReads)
+            assertEquals(listOf(alert), triggered)
+            assertTrue(alerts.snapshot.isEmpty())
+            assertEquals(MarketPrice(95.0), status.currentPrice.value)
+
+            monitor.dispose()
+            publishExecutionPrices("""[{"id":4,"price":125}]""")
+            clock.advanceTimeBy(300, MILLISECONDS)
+            assertEquals(MarketPrice(125.0), status.currentPrice.value)
+            assertEquals(0, executionSocket.disconnectCalls)
+
+            val second = requireNotNull(alerts.add(100, PriceAlertDirection.BELOW))
+            val restartedMonitor = PriceAlertMonitor(alerts, feed.events) { triggered.add(it) }
+            try {
+                publishExecutionPrices("""[{"id":5,"price":125}]""")
+                orderVisible.onNext(false)
+                publishExecutionPrices("""[{"id":6,"price":90}]""")
+                clock.advanceTimeBy(300, MILLISECONDS)
+                assertEquals(listOf(alert, second), triggered)
+                assertEquals(MarketPrice(null), status.currentPrice.value)
+                assertEquals(1, executionSocket.connectCalls)
+                assertEquals(0, executionSocket.disconnectCalls)
+            } finally {
+                restartedMonitor.dispose()
+            }
+            assertEquals(1, executionSocket.disconnectCalls)
+            assertFalse(executionSocket.hasListeners(CRYPTO_CFD_EXECUTIONS_CHANNEL))
+        } finally {
+            monitor.dispose()
+            status.dispose()
+            client.disconnect()
+            RxAndroidPlugins.reset()
+        }
     }
 
     @Test
@@ -266,13 +339,13 @@ class RealtimeClientTest {
     }
 
     @Test
-    fun subscribesToBoardAndExecutionsAndKeepsAuthenticatedSubscriptions() {
+    fun subscribesToBoardAndKeepsAuthenticatedSubscriptions() {
         val stored = RuntimeEnvironment.getApplication().getSharedPreferences("api_token", Context.MODE_PRIVATE)
         stored.edit().putString("key", "key").putString("secret", "secret").commit()
         val client = createClient()
         socket.receive(Socket.EVENT_CONNECT)
         assertEquals(
-            listOf("lightning_board_FX_BTC_JPY", "lightning_board_snapshot_FX_BTC_JPY", "lightning_executions_FX_BTC_JPY"),
+            listOf("lightning_board_FX_BTC_JPY", "lightning_board_snapshot_FX_BTC_JPY"),
             socket.subscriptions
         )
         assertFalse(socket.hasListeners("lightning_ticker_FX_BTC_JPY"))
@@ -881,13 +954,13 @@ class RealtimeClientTest {
             )
 
             val channel = "lightning_executions_FX_BTC_JPY"
-            socket.receive(channel, JSONArray())
-            socket.receive(channel, JSONArray("""[{"price":0.0},{"price":-1.0}]"""))
+            executionSocket.receive(channel, JSONArray())
+            executionSocket.receive(channel, JSONArray("""[{"price":0.0},{"price":-1.0}]"""))
             clock.triggerActions()
             assertNull(service.currentPrice.value.yen)
             totals.assertValueCount(2)
 
-            socket.receive(channel, JSONArray("""[{"price":0.0},{"price":10100000.0}]"""))
+            executionSocket.receive(channel, JSONArray("""[{"price":0.0},{"price":10100000.0}]"""))
             clock.triggerActions()
             assertEquals(10_100_000.0, service.currentPrice.value.yen!!, 0.0)
             totals.assertValues(
@@ -896,11 +969,11 @@ class RealtimeClientTest {
                 TradingTotals(10_000L, 100_000L, 210_000L, 10_100_000L)
             ).assertNoErrors()
 
-            socket.receive(channel, JSONArray())
+            executionSocket.receive(channel, JSONArray())
             clock.triggerActions()
             assertEquals(10_100_000.0, service.currentPrice.value.yen!!, 0.0)
 
-            socket.receive(channel, JSONArray("""[{"price":10200000.0}]"""))
+            executionSocket.receive(channel, JSONArray("""[{"price":10200000.0}]"""))
             clock.triggerActions()
             assertEquals(10_200_000.0, service.currentPrice.value.yen!!, 0.0)
             totals.dispose()
@@ -931,7 +1004,7 @@ class RealtimeClientTest {
             socket.receive(snapshots, JSONObject(
                 """{"mid_price":9990000,"bids":[{"price":9980000,"size":1}],"asks":[{"price":10000000,"size":1}]}"""
             ))
-            socket.receive("lightning_executions_FX_BTC_JPY", JSONArray("""[{"price":10000000.0}]"""))
+            executionSocket.receive("lightning_executions_FX_BTC_JPY", JSONArray("""[{"price":10000000.0}]"""))
             clock.advanceTimeBy(300, MILLISECONDS)
             assertEquals(MarketPrice(10_000_000.0), service.currentPrice.value)
             assertEquals(10_000_000L, service.buyPrice.value)
@@ -939,6 +1012,7 @@ class RealtimeClientTest {
             assertEquals(listOf(Order(10_000_000, 1.0)), service.board.value.asks)
 
             socket.receive(Socket.EVENT_DISCONNECT)
+            executionSocket.receive(Socket.EVENT_DISCONNECT)
             clock.triggerActions()
             assertEquals(MarketPrice(null), service.currentPrice.value)
             assertEquals(0L, service.buyPrice.value)
@@ -999,21 +1073,21 @@ class RealtimeClientTest {
                 host.setContentView(header)
                 val totals = service.tradingTotals.test()
 
-                socket.receive(Socket.EVENT_CONNECT)
-                socket.receive("lightning_executions_FX_BTC_JPY", JSONArray("""[{"price":10000000.0}]"""))
+                executionSocket.receive(Socket.EVENT_CONNECT)
+                executionSocket.receive("lightning_executions_FX_BTC_JPY", JSONArray("""[{"price":10000000.0}]"""))
                 clock.triggerActions()
                 assertEquals("${10_000_000L.splitByComma()} JPY", header.text(R.id.currentPrice))
                 assertFalse(header.findViewById<TextView>(R.id.profit).isVisible)
                 assertFalse(header.findViewById<TextView>(R.id.spread).isVisible)
 
-                socket.receive(Socket.EVENT_DISCONNECT)
+                executionSocket.receive(Socket.EVENT_DISCONNECT)
                 clock.triggerActions()
                 assertEquals("—", header.text(R.id.currentPrice))
                 service.updateStatus()
                 clock.triggerActions()
-                socket.receive(Socket.EVENT_CONNECT)
-                socket.receive("lightning_executions_FX_BTC_JPY", JSONArray())
-                socket.receive("lightning_executions_FX_BTC_JPY", JSONArray("""[{"price":0.0}]"""))
+                executionSocket.receive(Socket.EVENT_CONNECT)
+                executionSocket.receive("lightning_executions_FX_BTC_JPY", JSONArray())
+                executionSocket.receive("lightning_executions_FX_BTC_JPY", JSONArray("""[{"price":0.0}]"""))
                 clock.advanceTimeBy(100, MILLISECONDS)
                 totals.assertValues(
                     TradingTotals(null, null, 500_000L, null),
@@ -1029,7 +1103,7 @@ class RealtimeClientTest {
                 assertEquals("Collateral: ${600_000L.splitByComma()} JPY", header.text(R.id.balance))
                 assertEquals("${11_000_000L.splitByComma()} JPY / 0.1 ɃFX", header.text(R.id.position))
 
-                socket.receive("lightning_executions_FX_BTC_JPY", JSONArray("""[{"price":12000000.0}]"""))
+                executionSocket.receive("lightning_executions_FX_BTC_JPY", JSONArray("""[{"price":12000000.0}]"""))
                 clock.triggerActions()
                 totals.assertValueAt(4, TradingTotals(100_000L, 1_000_000L, 700_000L, 12_000_000L))
                 assertEquals("${12_000_000L.splitByComma()} JPY", header.text(R.id.currentPrice))
@@ -1068,7 +1142,7 @@ class RealtimeClientTest {
     fun publishesExecutionsAfterInvalidPayload() {
         val client = createClient()
         val observer = client.executions.test()
-        val callback = socket.listeners("lightning_executions_FX_BTC_JPY").single()
+        val callback = executionSocket.listeners("lightning_executions_FX_BTC_JPY").single()
 
         callback.call(JSONArray("""[{"price":101.0}]"""))
         callback.call(JSONObject("""{"price":102.0}"""))
@@ -1096,7 +1170,7 @@ class RealtimeClientTest {
         }
         val observer = client.executions.test()
 
-        socket.receive("lightning_executions_FX_BTC_JPY", payload)
+        executionSocket.receive("lightning_executions_FX_BTC_JPY", payload)
 
         observer.assertValue(
             listOf(
@@ -1142,20 +1216,30 @@ class RealtimeClientTest {
 
     private fun CurrentStatusView.text(id: Int): String = findViewById<TextView>(id).text.toString()
 
-    private fun createClient() = RealtimeClient(gson, preference, socket) {
-        RecordingSocket().also(accountSockets::add)
+    private fun publishExecutionPrices(payload: String) {
+        executionSocket.receive(CRYPTO_CFD_EXECUTIONS_CHANNEL, JSONArray(payload))
     }
+
+    private fun createClient(feed: CryptoCfdExecutionFeed = CryptoCfdExecutionFeed(gson) { executionSocket }) =
+        RealtimeClient(gson, preference, socket, executionFeed = feed) {
+            RecordingSocket().also(accountSockets::add)
+        }
 
     private class RecordingSocket : Socket(Manager(), "/", Manager.Options()) {
         val subscriptions = mutableListOf<String>()
         val subscriptionAcks = mutableMapOf<String, AckWithTimeout>()
         var authAck: AckWithTimeout? = null
         var authAttempts = 0
+        var connectCalls = 0
+        var disconnectCalls = 0
         private var open = false
 
-        override fun connect(): Socket = this
+        override fun connect(): Socket = apply { connectCalls++ }
 
-        override fun disconnect(): Socket = apply { open = false }
+        override fun disconnect(): Socket = apply {
+            disconnectCalls++
+            open = false
+        }
 
         override fun connected(): Boolean = open
 

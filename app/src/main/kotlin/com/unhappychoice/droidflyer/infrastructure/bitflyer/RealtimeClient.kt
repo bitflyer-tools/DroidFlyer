@@ -2,15 +2,16 @@ package com.unhappychoice.droidflyer.infrastructure.bitflyer
 
 import com.google.gson.Gson
 import com.google.gson.JsonParseException
-import com.google.gson.reflect.TypeToken
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.model.Board
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.model.ChildOrderEvent
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.model.Execution
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.model.ParentOrderEvent
 import com.unhappychoice.droidflyer.infrastructure.preference.APICredentials
 import com.unhappychoice.droidflyer.infrastructure.preference.APITokenPreference
+import io.reactivex.rxjava3.core.Observable
 import io.reactivex.rxjava3.schedulers.Schedulers
 import io.reactivex.rxjava3.subjects.BehaviorSubject
+import io.reactivex.rxjava3.subjects.CompletableSubject
 import io.reactivex.rxjava3.subjects.PublishSubject
 import io.socket.client.IO
 import io.socket.client.Socket
@@ -24,21 +25,28 @@ class RealtimeClient internal constructor(
     val preference: APITokenPreference,
     private val socket: Socket,
     private val publicFeed: Boolean = true,
+    executionFeed: CryptoCfdExecutionFeed? = null,
     private val createPrivateSocket: () -> Socket
 ) {
-    constructor(gson: Gson, preference: APITokenPreference) : this(gson, preference, publicFeed = true)
+    constructor(gson: Gson, preference: APITokenPreference) : this(gson, preference, CryptoCfdExecutionFeed(gson))
+
+    internal constructor(gson: Gson, preference: APITokenPreference, executionFeed: CryptoCfdExecutionFeed) :
+        this(gson, preference, newRealtimeSocket(), executionFeed = executionFeed, createPrivateSocket = ::newRealtimeSocket)
 
     internal constructor(gson: Gson, preference: APITokenPreference, publicFeed: Boolean) : this(
         gson,
         preference,
         newRealtimeSocket(),
         publicFeed,
-        ::newRealtimeSocket
+        createPrivateSocket = ::newRealtimeSocket
     )
 
     val board: PublishSubject<Board> = PublishSubject.create<Board>()
     val boardSnapshot: PublishSubject<Board> = PublishSubject.create<Board>()
-    val executions: PublishSubject<List<Execution>> = PublishSubject.create<List<Execution>>()
+    private val closed = CompletableSubject.create()
+    internal val executionEvents = executionFeed?.events?.takeUntil(closed.toObservable<Unit>()) ?: Observable.empty()
+    val executions: Observable<List<Execution>> =
+        executionEvents.ofType(CryptoCfdExecutionFeed.Event.Executions::class.java).map { it.batch }
     private val childEvents = PublishSubject.create<PrivateEvent<List<ChildOrderEvent>>>()
     private val parentEvents = PublishSubject.create<PrivateEvent<List<ParentOrderEvent>>>()
     internal val childOrderEvents = childEvents.hide()
@@ -51,15 +59,13 @@ class RealtimeClient internal constructor(
 
     private val publicChannels = listOf(
         "lightning_board_FX_BTC_JPY",
-        "lightning_board_snapshot_FX_BTC_JPY",
-        CRYPTO_CFD_EXECUTIONS_CHANNEL
+        "lightning_board_snapshot_FX_BTC_JPY"
     )
     private val authenticationWorker = Schedulers.io().createWorker()
     private val credentialLock = Any()
     private val accountLock = Any()
     private var account: PrivateRealtimeConnection? = null
     @Volatile private var disconnected = false
-    private val executionsType = object : TypeToken<List<Execution>>() {}.type
 
     init {
         socket.on(Socket.EVENT_CONNECT) {
@@ -102,6 +108,7 @@ class RealtimeClient internal constructor(
         disconnected = true
         authenticationWorker.dispose()
         publicDisconnects.onNext(Unit)
+        closed.onComplete()
         closeAccount()
         socket.off()
         socket.disconnect()
@@ -147,8 +154,6 @@ class RealtimeClient internal constructor(
                 decodeAndPublish(body, Board::class.java, board)
             "lightning_board_snapshot_FX_BTC_JPY" ->
                 decodeAndPublish(body, Board::class.java, boardSnapshot)
-            CRYPTO_CFD_EXECUTIONS_CHANNEL ->
-                decodeAndPublish(body, executionsType, executions)
         }
     }
 
@@ -156,8 +161,6 @@ class RealtimeClient internal constructor(
         gson.decodeRealtimePayload<T>(body, type)?.let(subject::onNext)
     }
 }
-
-internal const val CRYPTO_CFD_EXECUTIONS_CHANNEL = "lightning_executions_FX_BTC_JPY"
 
 internal fun newRealtimeSocket(): Socket = IO.socket("https://io.lightstream.bitflyer.com", IO.Options().apply {
     transports = arrayOf("websocket")

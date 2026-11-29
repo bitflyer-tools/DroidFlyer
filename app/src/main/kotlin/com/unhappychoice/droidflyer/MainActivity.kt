@@ -18,6 +18,7 @@ import com.unhappychoice.droidflyer.databinding.ActivityMainBinding
 import com.unhappychoice.droidflyer.di.activityModule
 import com.unhappychoice.droidflyer.di.applicationModule
 import com.unhappychoice.droidflyer.di.loadTradingAccount
+import com.unhappychoice.droidflyer.extension.Variable
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.http.APIClient
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.model.ChildOrderEvent
 import com.unhappychoice.droidflyer.infrastructure.preference.StopSubmissionPreference
@@ -47,6 +48,8 @@ class MainActivity : AppCompatActivity() {
             import(activityModule(this@MainActivity))
         }
     }
+
+    internal val orderVisible = Variable(false)
 
     val binding by lazy { ActivityMainBinding.inflate(layoutInflater) }
 

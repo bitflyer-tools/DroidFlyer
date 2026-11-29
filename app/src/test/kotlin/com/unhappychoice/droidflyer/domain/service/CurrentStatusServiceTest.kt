@@ -96,8 +96,12 @@ class CurrentStatusServiceTest {
         `when`(api.getPositions()).thenReturn(Observable.empty())
         `when`(api.getCollateral()).thenReturn(Observable.empty())
         `when`(api.getChildOrders("FX_BTC_JPY", count = 500)).thenReturn(Observable.empty())
+        val marketPrices = Observable.merge(
+            executions.map(::latestMarketPrice).filter { it.yen != null },
+            disconnects.map { MarketPrice(null) }
+        )
         service = CurrentStatusService(
-            api, executions, boardUpdates(snapshots, deltas), orderEvents,
+            api, marketPrices, boardUpdates(snapshots, deltas), orderEvents,
             publicFeedDisconnects = disconnects, now = { now }
         )
         scheduler.triggerActions()
