@@ -51,6 +51,7 @@ internal class StopOrderService(
     private var channelGapOpen = false
     private var channelGapCount = 0
     private val refreshRequest = SerialDisposable().apply { addTo(requests) }
+    private val submissionState = SerialDisposable().apply { addTo(requests) }
     private val fallbackRefresh = SerialDisposable().apply { addTo(requests) }
     private val refreshReads = StopOrderFallbackReads(io)
     private val waitingOrUnknown = setOf(StopOrderStatus.WAITING, StopOrderStatus.UNKNOWN)
@@ -58,6 +59,10 @@ internal class StopOrderService(
     private var childEventEvictionCount = 0L
     private val childEvents = LinkedHashMap<String, ChildEventEvidence>()
     private val childTerminations = LinkedHashMap<String, ChildOrderEvent>()
+
+    init {
+        observeSubmissionState(account)
+    }
 
     fun switchAccount(client: APIClientV1?, guard: StopSubmissionGuard = StopSubmissionGuard.inMemory()) {
         val previous = account
@@ -75,7 +80,7 @@ internal class StopOrderService(
         childEvents.clear()
         childEventEvictionCount = 0L
         childTerminations.clear()
-        reconcilingSubmission.value = guard.pending() != null
+        observeSubmissionState(account)
         orders.value = emptyList()
         loadFailed.value = false
         if (enabled) refresh(recoverTriggers = true)
@@ -92,10 +97,8 @@ internal class StopOrderService(
         val current = account
         val pending = current.guard.pending() ?: return null
         return {
-            val recovered = current === account && pending !in activeSubmissions && !requests.isDisposed &&
+            current === account && pending !in activeSubmissions && !requests.isDisposed &&
                 current.guard.release(pending)
-            if (recovered) reconcilingSubmission.value = false
-            recovered
         }
     }
 
@@ -110,7 +113,6 @@ internal class StopOrderService(
         activeSubmissions.add(id)
         if (!current.guard.reserve(id)) {
             activeSubmissions.remove(id)
-            reconcilingSubmission.value = current.guard.pending() != null
             return false
         }
         submitting.value = true
@@ -132,7 +134,6 @@ internal class StopOrderService(
             }
             .subscribeNext { outcome ->
                 if (outcome.isSuccess || outcome.exceptionOrNull() is SubmissionRejected) current.guard.release(id)
-                reconcilingSubmission.value = current.guard.pending() != null
                 result(outcome)
                 if (current === account) requestRefresh(Refresh.REGULAR, requiresNewScan = true)
             }
@@ -250,6 +251,12 @@ internal class StopOrderService(
 
     fun refresh(recoverTriggers: Boolean = false) =
         requestRefresh(if (recoverTriggers) Refresh.RECOVERY else Refresh.REGULAR)
+
+    private fun observeSubmissionState(current: Account) {
+        submissionState.set(current.guard.hasPendingSubmission.distinctUntilChanged().subscribeNext { pending ->
+            if (current === account) reconcilingSubmission.value = pending
+        })
+    }
 
     private fun requestRealtimeRefresh(update: Refresh) {
         if (enabled && orderEventsReady) requestRefresh(update, requiresNewScan = true)
