@@ -12,12 +12,14 @@ import android.widget.ScrollView
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 import androidx.core.view.children
+import com.google.android.material.snackbar.Snackbar
 import com.unhappychoice.droidflyer.R
 import com.unhappychoice.droidflyer.domain.service.CurrentStatusService
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.http.APIClientV1
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.http.request.SendParentOrderRequest
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.http.request.StopSide
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.model.ParentOrderAcceptance
+import com.unhappychoice.droidflyer.presentation.presenter.StopOrderPresenter
 import io.reactivex.rxjava3.core.Observable
 import io.reactivex.rxjava3.plugins.RxJavaPlugins
 import io.reactivex.rxjava3.schedulers.TestScheduler
@@ -47,6 +49,7 @@ import java.math.BigDecimal
 class StopOrderViewTest {
     private val api = mock<APIClientV1>()
     private val requests = TestScheduler()
+    private val messages = mutableListOf<Pair<String, Int>>()
     private lateinit var status: CurrentStatusService
 
     @Before
@@ -123,6 +126,10 @@ class StopOrderViewTest {
             assertTrue(quantity.text.isEmpty())
             assertTrue(triggerPrice.text.isEmpty())
             assertEquals(-1, sides.checkedRadioButtonId)
+            assertEquals(
+                listOf(form.resources.getString(R.string.stop_accepted, "accepted-stop") to Snackbar.LENGTH_LONG),
+                messages
+            )
         }
     }
 
@@ -130,7 +137,14 @@ class StopOrderViewTest {
         Robolectric.buildActivity(Activity::class.java).setup().use { controller ->
             val activity = controller.get()
             activity.setTheme(R.style.AppTheme)
-            val view = StopOrderView(activity).apply { inject(DI { bindInstance { status } }) }
+            val view = StopOrderView(activity).apply {
+                inject(DI {
+                    bindInstance { status }
+                    bindInstance {
+                        StopOrderPresenter(activity.resources) { message, duration -> messages += message to duration }
+                    }
+                })
+            }
             activity.setContentView(view)
             val scroll = view.children.filterIsInstance<ScrollView>().single()
             test(scroll.getChildAt(0) as LinearLayout)
