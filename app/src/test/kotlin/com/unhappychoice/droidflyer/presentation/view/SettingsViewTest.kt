@@ -1,10 +1,13 @@
 package com.unhappychoice.droidflyer.presentation.view
 
+import android.Manifest
 import android.app.Activity
 import android.content.SharedPreferences
 import android.os.Bundle
 import android.os.Looper
 import android.os.Parcelable
+import android.provider.Settings
+import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -12,6 +15,7 @@ import android.widget.TextView
 import com.google.gson.Gson
 import com.unhappychoice.droidflyer.R
 import com.unhappychoice.droidflyer.databinding.SettingsViewBinding
+import com.unhappychoice.droidflyer.extension.Variable
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.http.APIClient
 import com.unhappychoice.droidflyer.infrastructure.preference.APICredentials
 import com.unhappychoice.droidflyer.infrastructure.preference.CryptoCfdAccountPreference
@@ -19,8 +23,8 @@ import com.unhappychoice.droidflyer.infrastructure.preference.testAPITokenPrefer
 import com.unhappychoice.droidflyer.presentation.presenter.SettingsPresenter
 import com.unhappychoice.droidflyer.presentation.screen.SettingsScreen
 import flow.State
-import io.reactivex.rxjava3.plugins.RxJavaPlugins
 import io.reactivex.rxjava3.android.plugins.RxAndroidPlugins
+import io.reactivex.rxjava3.plugins.RxJavaPlugins
 import io.reactivex.rxjava3.schedulers.Schedulers
 import io.reactivex.rxjava3.schedulers.TestScheduler
 import mortar.MortarScope
@@ -42,6 +46,7 @@ import org.kodein.di.DI
 import org.kodein.di.bindInstance
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.util.ReflectionHelpers
@@ -51,6 +56,10 @@ import org.robolectric.util.ReflectionHelpers
 class SettingsViewTest {
     @Before
     fun setSchedulers() {
+        // The Material queue can retain callbacks from activities closed by earlier tests.
+        ReflectionHelpers.setStaticField(
+            Class.forName("com.google.android.material.snackbar.SnackbarManager"), "snackbarManager", null
+        )
         RxJavaPlugins.setIoSchedulerHandler { Schedulers.trampoline() }
         RxAndroidPlugins.setMainThreadSchedulerHandler { Schedulers.trampoline() }
     }
@@ -97,11 +106,77 @@ class SettingsViewTest {
     }
 
     @Test
+    fun linkedAccountCanRequestNotificationPermissionOrOpenSystemSettings() {
+        Robolectric.buildActivity(SettingsHost::class.java).setup().use { controller ->
+            val host = controller.get()
+            val application = shadowOf(RuntimeEnvironment.getApplication())
+            application.denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
+            val settings = host.openSettings()
+
+            assertEquals(View.VISIBLE, settings.enableNotificationsButton.visibility)
+            assertEquals(0, host.notificationPermissionRequests)
+            settings.enableNotificationsButton.performClick()
+
+            assertEquals(1, host.notificationPermissionRequests)
+            assertEquals(0, host.applyRequests)
+
+            assertEquals(View.VISIBLE, settings.notificationSettingsButton.visibility)
+            settings.notificationSettingsButton.performClick()
+            val intent = shadowOf(host).nextStartedActivity
+            assertEquals(Settings.ACTION_APP_NOTIFICATION_SETTINGS, intent.action)
+            assertEquals(host.packageName, intent.getStringExtra(Settings.EXTRA_APP_PACKAGE))
+            assertEquals(1, host.notificationPermissionRequests)
+
+            application.grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+            settings.root.onWindowFocusChanged(true)
+            assertEquals(View.GONE, settings.notificationSettingsButton.visibility)
+            assertEquals(View.VISIBLE, settings.enableNotificationsButton.visibility)
+            assertEquals(host.getString(R.string.start_order_monitoring), settings.enableNotificationsButton.text)
+            settings.enableNotificationsButton.performClick()
+            assertEquals(host.getString(R.string.stop_order_monitoring_connecting), settings.enableNotificationsButton.text)
+            host.subscriptionsReady.value = true
+            assertEquals(host.getString(R.string.stop_order_monitoring), settings.enableNotificationsButton.text)
+            host.subscriptionsReady.value = false
+            assertEquals(host.getString(R.string.stop_order_monitoring_connecting), settings.enableNotificationsButton.text)
+            host.subscriptionsReady.value = true
+            assertEquals(host.getString(R.string.stop_order_monitoring), settings.enableNotificationsButton.text)
+            settings.enableNotificationsButton.performClick()
+            assertEquals(host.getString(R.string.start_order_monitoring), settings.enableNotificationsButton.text)
+        }
+    }
+
+    @Test
+    fun firstValidatedLinkRequestsNotificationPermissionOnce() {
+        Robolectric.buildActivity(SettingsHost::class.java).setup().use { controller ->
+            val host = controller.get()
+            host.startLinked = false
+            val settings = host.openSettings()
+
+            settings.applyCredentials("first-key")
+            assertEquals(1, host.notificationPermissionRequests)
+
+            settings.applyCredentials("replacement-key")
+            assertEquals(2, host.applyRequests)
+            assertEquals(1, host.notificationPermissionRequests)
+        }
+    }
+
+    @Test
+    fun failedFirstLinkDoesNotRequestNotificationPermission() {
+        Robolectric.buildActivity(SettingsHost::class.java).setup().use { controller ->
+            val host = controller.get()
+            host.startLinked = false
+            host.failNextApply = true
+            val settings = host.openSettings()
+
+            settings.applyCredentials("first-key")
+            assertEquals(1, host.applyRequests)
+            assertEquals(0, host.notificationPermissionRequests)
+        }
+    }
+
+    @Test
     fun applyingValidatedCredentialsShowsSavedConfirmation() {
-        // The Material queue can retain callbacks from activities closed by earlier tests.
-        ReflectionHelpers.setStaticField(
-            Class.forName("com.google.android.material.snackbar.SnackbarManager"), "snackbarManager", null
-        )
         Robolectric.buildActivity(SettingsHost::class.java).setup().use { controller ->
             val host = controller.get()
             host.setTheme(R.style.AppTheme)
@@ -120,6 +195,42 @@ class SettingsViewTest {
             assertEquals("new-secret", saved.secret)
             val message = host.findViewById<TextView>(com.google.android.material.R.id.snackbar_text)
             assertEquals(host.getString(R.string.api_key_saved), message?.text?.toString())
+        }
+    }
+
+    @Test
+    fun revalidatingSavedCredentialsShowsSavedConfirmation() {
+        Robolectric.buildActivity(SettingsHost::class.java).setup().use { controller ->
+            val host = controller.get()
+            host.setTheme(R.style.AppTheme)
+            val settings = host.openSettings()
+
+            assertTrue(settings.saveButton.performClick())
+            shadowOf(Looper.getMainLooper()).idle()
+
+            assertEquals(1, host.applyRequests)
+            val message = host.findViewById<TextView>(com.google.android.material.R.id.snackbar_text)
+            assertEquals(host.getString(R.string.api_key_saved), message?.text?.toString())
+        }
+    }
+
+    @Test
+    fun unlinkInAnotherSettingsPresenterDuringValidationSuppressesSavedConfirmation() {
+        Robolectric.buildActivity(SettingsHost::class.java).setup().use { controller ->
+            val host = controller.get()
+            host.setTheme(R.style.AppTheme)
+            val settings = host.openSettings()
+            val otherPresenter = host.createPresenter()
+            host.beforeValidationResponse = { assertTrue(otherPresenter.unlink()) }
+            settings.apiTokenTextView.setText("new-key")
+            settings.apiSecretTextView.setText("new-secret")
+
+            assertTrue(settings.saveButton.performClick())
+            shadowOf(Looper.getMainLooper()).idle()
+
+            assertEquals(1, host.applyRequests)
+            assertTrue(host.getSharedPreferences("api_token", Activity.MODE_PRIVATE).all.isEmpty())
+            assertNull(host.findViewById<TextView>(com.google.android.material.R.id.snackbar_text))
         }
     }
 
@@ -351,11 +462,21 @@ class SettingsViewTest {
         assertEquals("", secret.text.toString())
     }
 
+    private fun SettingsViewBinding.applyCredentials(key: String) {
+        apiTokenTextView.setText(key)
+        apiSecretTextView.setText("new-secret")
+        saveButton.performClick()
+    }
+
     class SettingsHost : Activity() {
         var applyRequests = 0
             private set
         var credentialReads = 0
             private set
+        var notificationPermissionRequests = 0
+            private set
+        var startLinked = true
+        var failNextApply = false
 
         override fun getSharedPreferences(name: String, mode: Int): SharedPreferences {
             val preferences = super.getSharedPreferences(name, mode)
@@ -373,26 +494,43 @@ class SettingsViewTest {
                 .withService(BundleServiceRunner.SERVICE_NAME, BundleServiceRunner())
                 .build("settings_test")
         }
-        private val di by lazy {
-            val preference = testAPITokenPreference(this).apply {
-                save(APICredentials("stored-key", "stored-secret"))
+        val subscriptionsReady = Variable(false)
+        var beforeValidationResponse: () -> Unit = {}
+
+        private val preference by lazy {
+            testAPITokenPreference(this).apply {
+                if (startLinked) save(APICredentials("stored-key", "stored-secret"))
             }
+        }
+        private val di by lazy {
+            val presenter = createPresenter()
+            DI { bindInstance { presenter } }
+        }
+
+        fun createPresenter(): SettingsPresenter {
             val transport = OkHttpClient.Builder().addInterceptor { chain ->
                 applyRequests++
+                val failed = failNextApply
+                failNextApply = false
+                beforeValidationResponse()
                 Response.Builder()
                     .request(chain.request())
                     .protocol(Protocol.HTTP_1_1)
-                    .code(200)
+                    .code(if (failed) 401 else 200)
                     .message("Test response")
                     .body("[]".toResponseBody())
                     .build()
             }.build()
-            val presenter = SettingsPresenter(
+            val monitoring = Variable(false)
+            return SettingsPresenter(
                 APIClient(Gson(), preference, transport),
                 preference,
-                accountPreference = CryptoCfdAccountPreference(this)
+                accountPreference = CryptoCfdAccountPreference(this),
+                requestNotificationPermission = { notificationPermissionRequests++ },
+                monitoring = monitoring,
+                subscriptionsReady = subscriptionsReady,
+                toggleMonitoring = { monitoring.value = !monitoring.value }
             )
-            DI { bindInstance { presenter } }
         }
 
         override fun getSystemService(name: String): Any? =
