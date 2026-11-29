@@ -291,7 +291,7 @@ class SettingsPresenterTest {
         val generation = preference.credentialsGeneration
         val changes = preference.accountChanged.test()
 
-        presenter.saveCredentials().test().assertComplete()
+        presenter.saveCredentials().test().assertValue(generation).assertComplete()
 
         changes.assertNoValues()
         assertEquals(generation, preference.credentialsGeneration)

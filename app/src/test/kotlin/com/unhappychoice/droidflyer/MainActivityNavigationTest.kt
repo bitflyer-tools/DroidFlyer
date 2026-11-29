@@ -5,7 +5,14 @@ import android.content.Context
 import android.os.Looper
 import android.view.View
 import android.view.WindowManager.LayoutParams.FLAG_SECURE
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
+import android.widget.ScrollView
 import android.widget.TextView
+import androidx.appcompat.app.AlertDialog
 import androidx.core.view.children
 import androidx.viewpager.widget.ViewPager
 import com.google.android.material.tabs.TabLayout
@@ -19,6 +26,7 @@ import com.unhappychoice.droidflyer.infrastructure.bitflyer.http.APIClientV1
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.http.request.SendChildOrderRequest
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.model.ChildOrder
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.model.ChildOrderAcceptance
+import com.unhappychoice.droidflyer.infrastructure.bitflyer.model.ParentOrderAcceptance
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.model.Position
 import com.unhappychoice.droidflyer.infrastructure.preference.APICredentialCipher
 import com.unhappychoice.droidflyer.infrastructure.preference.APICredentials
@@ -34,6 +42,7 @@ import com.unhappychoice.droidflyer.presentation.view.LimitOrderView
 import com.unhappychoice.droidflyer.presentation.view.MarketOrderView
 import com.unhappychoice.droidflyer.presentation.view.OrderView
 import com.unhappychoice.droidflyer.presentation.view.SettingsView
+import com.unhappychoice.droidflyer.presentation.view.StopOrderView
 import flow.Flow
 import io.reactivex.rxjava3.core.Observable
 import io.reactivex.rxjava3.plugins.RxJavaPlugins
@@ -57,6 +66,7 @@ import org.junit.runner.RunWith
 import org.kodein.di.direct
 import org.kodein.di.instance
 import org.mockito.kotlin.any
+import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyNoMoreInteractions
@@ -69,6 +79,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
 import org.robolectric.annotation.RealObject
+import org.robolectric.shadows.ShadowDialog
 import org.robolectric.util.ReflectionHelpers
 import retrofit2.HttpException
 import retrofit2.Response
@@ -327,6 +338,42 @@ class MainActivityNavigationTest {
     }
 
     @Test
+    @Config(qualifiers = "en-rUS")
+    fun delayedStopOrderAcceptanceShowsOnChart() {
+        withPendingStopOrder(R.id.chartIcon) { pending ->
+            pending.onNext(ParentOrderAcceptance("accepted-stop"))
+            pending.onComplete()
+            shadowOf(Looper.getMainLooper()).idle()
+
+            assertEquals(getString(R.string.stop_accepted, "accepted-stop"), snackbarText())
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "en-rUS")
+    fun delayedStopOrderRejectionShowsOnSettings() {
+        withPendingStopOrder(R.id.settingsIcon) { pending ->
+            pending.onError(HttpException(Response.error<ParentOrderAcceptance>(400, "".toResponseBody())))
+            shadowOf(Looper.getMainLooper()).idle()
+
+            assertEquals(getString(R.string.stop_submit_rejected), snackbarText())
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "en-rUS")
+    fun queuedStopOrderAcceptanceIsSuppressedAfterAccountSwitch() {
+        withPendingStopOrder(R.id.settingsIcon) { pending ->
+            pending.onNext(ParentOrderAcceptance("previous-account"))
+            pending.onComplete()
+            module.direct.instance<CurrentStatusService>().switchAccount(stopOrderStatusClient())
+            drainStatusRequests()
+
+            assertNull(snackbarText())
+        }
+    }
+
+    @Test
     fun delayedMarketOrderAcceptanceShowsOnChart() {
         assertMarketOrderFeedbackAfterNavigation(R.id.chartIcon, { getString(R.string.market_order_accepted) }) {
             onNext(ChildOrderAcceptance("test"))
@@ -533,6 +580,56 @@ class MainActivityNavigationTest {
             verify(apiClient).sendChildOrder(SendChildOrderRequest("FX_BTC_JPY", "MARKET", "BUY", null, 0.001))
         }
     }
+
+    private fun withPendingStopOrder(
+        destination: Int,
+        test: MainActivity.(PublishSubject<ParentOrderAcceptance>) -> Unit
+    ) {
+        val apiClient = stopOrderStatusClient()
+        val pending = PublishSubject.create<ParentOrderAcceptance>()
+        whenever(apiClient.sendParentOrder(any())).thenReturn(pending)
+        Robolectric.buildActivity(MainActivity::class.java).setup().use { controller ->
+            val activity = controller.get()
+            activity.tapTab(R.id.orderIcon)
+            val pager = OrderViewBinding.bind(activity.binding.containerView.getChildAt(0)).viewPager
+            pager.setCurrentItem(2, false)
+            val page = pager.children.filterIsInstance<StopOrderView>().firstOrNull()
+                ?: pager.adapter!!.instantiateItem(pager, 2) as StopOrderView
+            val status = activity.module.direct.instance<CurrentStatusService>()
+            status.switchAccount(apiClient)
+            drainStatusRequests()
+            status.privateState.stopOrders.onPrivateChannelAvailability(true)
+            confirmStopOrder(page)
+            drainStatusRequests()
+
+            assertTrue(page.isAttachedToWindow)
+            assertTrue(pending.hasObservers())
+            activity.tapTab(destination)
+            assertFalse(page.isAttachedToWindow)
+            assertNull(activity.snackbarText())
+            activity.test(pending)
+        }
+    }
+
+    private fun stopOrderStatusClient(): APIClientV1 = recordingStatusClient(mutableListOf()).also {
+        whenever(it.getParentOrders(any(), anyOrNull(), anyOrNull(), anyOrNull()))
+            .thenReturn(Observable.just(emptyList()))
+    }
+
+    private fun confirmStopOrder(page: StopOrderView) {
+        val form = page.children.filterIsInstance<ScrollView>().single().getChildAt(0) as LinearLayout
+        form.children.filterIsInstance<RadioGroup>().single().children
+            .filterIsInstance<RadioButton>().first().performClick()
+        val (quantity, triggerPrice) = form.children.filterIsInstance<EditText>().toList()
+        quantity.setText("0.01")
+        triggerPrice.setText("5000000")
+        form.children.filterIsInstance<Button>()
+            .single { it.text == page.resources.getString(R.string.stop_review) }.performClick()
+        (ShadowDialog.getLatestDialog() as AlertDialog).getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+    }
+
+    private fun MainActivity.snackbarText(): String? =
+        findViewById<TextView>(com.google.android.material.R.id.snackbar_text)?.text?.toString()
 
     private fun MainActivity.tapTab(itemId: Int) {
         binding.bottomNavigation.findViewById<View>(itemId).performClick()
