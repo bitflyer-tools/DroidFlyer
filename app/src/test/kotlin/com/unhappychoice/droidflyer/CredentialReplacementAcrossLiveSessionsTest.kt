@@ -122,9 +122,9 @@ class CredentialReplacementAcrossLiveSessionsTest {
         runSchedulers()
         val switches = liveSessions.map { it.status.privateState.accountChanges.test() }
 
-        assertTrue(preference.saveIfChanged(APICredentials("account-b-key", "account-b-secret"), 0L))
+        assertEquals(1L, preference.applyValidatedCredentials(APICredentials("account-b-key", "account-b-secret"), 0L))
         scheduler.triggerActions() // Load B, but leave its result on the UI queue.
-        assertTrue(preference.saveIfChanged(APICredentials("account-c-key", "account-c-secret"), 1L))
+        assertEquals(2L, preference.applyValidatedCredentials(APICredentials("account-c-key", "account-c-secret"), 1L))
         scheduler.triggerActions() // Queue C behind the stale B result.
         runSchedulers()
 
@@ -136,7 +136,8 @@ class CredentialReplacementAcrossLiveSessionsTest {
     fun clientBuiltAfterReplacementCannotSendUsingTheOldSnapshot() {
         preference.save(APICredentials("account-a-key", "account-a-secret"))
         val oldSnapshot = preference.readSnapshot()
-        assertTrue(preference.saveIfChanged(APICredentials("account-b-key", "account-b-secret"), oldSnapshot.generation))
+        val replacement = APICredentials("account-b-key", "account-b-secret")
+        assertEquals(oldSnapshot.generation + 1, preference.applyValidatedCredentials(replacement, oldSnapshot.generation))
 
         val api = APIClient(gson, preference, transport)
         checkNotNull(api.privateStatusClient(oldSnapshot)).getPositions().test()
