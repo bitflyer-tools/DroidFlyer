@@ -11,11 +11,15 @@ under **Order** → **Limit** before connecting an account.
   in JPY. Select a candle to see its time range and open, high, low, and close
   prices. The oldest candle may be incomplete.
 - **Order** → **Market** submits a buy or sell market order. **Clear all
-  positions** closes your open position with a market order: it reads your
-  open positions, submits the closing order, then reads the child order by
-  its acceptance ID to confirm the order filled. **Limit** shows the live
-  order book and lets you select a price level for a limit order. Use
-  **Grouping** to change how the book combines price levels.
+  positions** reads your open positions and submits a closing market order.
+  The app checks how much each order filled by its acceptance ID, then
+  refreshes your position. A single confirmation can submit additional
+  market orders if a position exceeds the per-order cap or an order fills
+  only partially, provided the remaining position is large enough to place
+  another order. For example, a 12 BTC-CFD long can close with a 10 BTC-CFD
+  sell followed by a 2 BTC-CFD sell if both orders fill in full.
+  **Limit** shows the live order book and lets you select a price level for
+  a limit order. Use **Grouping** to change how the book combines price levels.
 - **Order** → **Stop** is unavailable in v2.2.0 and requires a
   [build from source](../README.md#installation). To place a Crypto CFD stop
   order, choose Buy or Sell, a quantity, and a trigger price, then review and
@@ -37,6 +41,33 @@ order quantities to 10 BTC-CFD under individual account limits. Enable
 **Use corporate Crypto CFD account limits** to raise that maximum to
 40 BTC-CFD. This setting is saved when toggled and does not change your
 account type at bitFlyer.
+
+## Order fill notifications
+
+With an account linked and an open Crypto CFD order, open **Setting** and tap
+**Start order monitoring**. On Android 13 and later, DroidFlyer requests notification
+permission when you first link your account. If Android notifications are disabled, tap
+**Enable order notifications** first. If Android does not show a permission prompt,
+tap **Open notification settings** and allow notifications for DroidFlyer. Return to
+**Setting** and tap **Start order monitoring**. DroidFlyer posts system notifications for fills,
+rejections, and cancellations received while monitoring, including when the app is
+in the background or the screen is off.
+
+Tap **Stop order monitoring** in **Setting** to disconnect. DroidFlyer checks for
+active child and parent orders once the realtime subscriptions are ready and then
+approximately every 15 seconds. Two consecutive checks with no active orders end
+monitoring. If the API key cannot view parent orders, DroidFlyer posts a warning
+once per monitoring session and stops after two consecutive checks find no active
+child orders. Monitoring also ends if notification access is lost, the account is
+unlinked, or the app cannot verify active orders or establish the realtime subscriptions.
+The realtime connection and order checks use extra battery and data.
+
+Android 15 and later also limit background monitoring to six hours in a 24-hour
+period. DroidFlyer posts a notification when monitoring stops at this limit. Bring
+DroidFlyer to the foreground to reset the allowance and start monitoring again
+in **Setting**. Notifications cover events received during monitoring.
+See [Android's foreground service time limits](https://developer.android.com/develop/background-work/services/fgs/timeout)
+and [FAQ and troubleshooting](troubleshooting.md#order-fill-notifications).
 
 ## Price alerts
 
@@ -65,6 +96,7 @@ in the bitFlyer Lightning API.
 | Show collateral | `GET /v1/me/getcollateral` |
 | Show open positions | `GET /v1/me/getpositions` |
 | List active orders | `GET /v1/me/getchildorders` |
+| Monitor order fills | `GET /v1/me/getchildorders`; enable `GET /v1/me/getparentorders` to monitor orders waiting to trigger |
 | List fills | `GET /v1/me/getexecutions` |
 | Submit a market or limit order | `POST /v1/me/sendchildorder` |
 | Cancel an active order | `POST /v1/me/cancelchildorder` |
@@ -76,7 +108,8 @@ Before sending a cancellation request, DroidFlyer reads active parent orders and
 checks for a triggered child order to verify that the stop order is still waiting
 to trigger.
 
-Stop orders also need the **Receive order events** permission, enabled separately from the
-REST permissions above, so DroidFlyer can track them over bitFlyer's private realtime channels.
+Stop orders and order monitoring also need the **Receive order events** permission,
+enabled separately from the REST permissions above, to receive updates over
+bitFlyer's private realtime channels.
 
 See [FAQ and troubleshooting](troubleshooting.md) for what each in-app error message means and how to fix it.
