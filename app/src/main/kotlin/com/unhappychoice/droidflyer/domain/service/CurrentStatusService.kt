@@ -88,7 +88,7 @@ class CurrentStatusService internal constructor(
             executions.map(::latestMarketPrice).filter { it.yen != null },
             publicFeedDisconnects.map { MarketPrice(null) }
         )
-            .observeOn(androidMainThreadScheduler())
+            .observeMarketPricesOn(androidMainThreadScheduler())
             .subscribeNext { currentPrice.value = it }
             .addTo(bag)
 

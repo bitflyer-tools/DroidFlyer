@@ -102,7 +102,7 @@ internal class PrivateRealtimeConnection(
         val error = args.firstOrNull()?.takeUnless { it == JSONObject.NULL }
         if (error != null) {
             availability(PrivateEvent(false) { true })
-            Log.d("Socket", "Authentication failed: $error")
+            Log.d("Socket", "Authentication failed")
             return
         }
         authenticated = request
@@ -136,7 +136,7 @@ internal class PrivateRealtimeConnection(
             pending.clear()
             subscriptionRejected = true
             availability(PrivateEvent(false) { true })
-            Log.d("Socket", "Subscription failed for $channel: $error")
+            Log.d("Socket", "Subscription failed")
         } else if (pending.remove(channel) && pending.isEmpty()) {
             ready = request
             availability(PrivateEvent(true) { ready === request })
