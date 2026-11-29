@@ -41,6 +41,7 @@ import org.mockito.Mockito.`when`
 
 class CurrentStatusServiceTest {
     private val scheduler = TestScheduler()
+    private val orderBookScheduler = TestScheduler()
     private val responses = PublishSubject.create<Board>()
     private val snapshots = PublishSubject.create<Board>()
     private val deltas = PublishSubject.create<Board>()
@@ -150,6 +151,24 @@ class CurrentStatusServiceTest {
 
         service.privateState.collateral.value = Collateral(1000.0)
         totals.assertValueAt(2, TradingTotals(0L, 120L, 1000L, 120L)).assertValueCount(3)
+    }
+
+    @Test
+    fun queuedRestBaselineIsAppliedBeforeALaterDelta() {
+        RxJavaPlugins.setSingleSchedulerHandler { orderBookScheduler }
+        service.dispose()
+        service = CurrentStatusService(api, executions, boardUpdates(snapshots, deltas), orderEvents)
+        scheduler.triggerActions()
+
+        val addedAsk = Order(120, 1.0)
+        responses.onNext(initialBook)
+        scheduler.triggerActions()
+        deltas.onNext(initialBook.copy(asks = listOf(addedAsk)))
+        assertEquals(0L, service.buyPrice.value)
+
+        orderBookScheduler.advanceTimeBy(300, MILLISECONDS)
+        scheduler.triggerActions()
+        assertBook(initialBook.copy(asks = initialBook.asks + addedAsk), 100)
     }
 
     @Test

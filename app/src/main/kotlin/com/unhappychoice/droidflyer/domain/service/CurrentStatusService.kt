@@ -93,7 +93,9 @@ class CurrentStatusService internal constructor(
             .addTo(bag)
 
         val realtimeBoards = Observable.merge(boardUpdates, publicFeedDisconnects.map { BoardUpdate.disconnected() })
-        val boards = Observable.merge(realtimeBoards, restBoards).filter(boardFallback::acceptUpdate)
+        val boards = Observable.merge(realtimeBoards, restBoards).concatMap { update ->
+            boardFallback.acceptUpdate(update)?.let { Observable.just(it) } ?: Observable.empty()
+        }
         observeOrderBook(boards, Schedulers.single(), boardFallback::isCurrent, limitVisible.asObservable())
             .observeOn(androidMainThreadScheduler())
             .subscribeNext { event ->
