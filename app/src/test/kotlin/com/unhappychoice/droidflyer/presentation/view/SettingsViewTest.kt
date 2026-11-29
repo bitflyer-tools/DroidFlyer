@@ -1,11 +1,15 @@
 package com.unhappychoice.droidflyer.presentation.view
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.SharedPreferences
 import android.os.Bundle
 import android.os.Looper
 import android.os.Parcelable
+import android.text.InputType
 import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -59,6 +63,34 @@ class SettingsViewTest {
     fun resetSchedulers() {
         RxAndroidPlugins.reset()
         RxJavaPlugins.reset()
+    }
+
+    @Test
+    fun credentialEditorsRequestNoLearningAndAcceptTypingAndPaste() {
+        Robolectric.buildActivity(SettingsHost::class.java).setup().use { controller ->
+            val host = controller.get()
+            val settings = host.openSettings()
+            val clipboard = requireNotNull(host.getSystemService(ClipboardManager::class.java))
+
+            listOf(settings.apiTokenTextView, settings.apiSecretTextView).forEach { editor ->
+                assertTrue(editor.requestFocus())
+                val info = EditorInfo()
+                val connection = requireNotNull(editor.onCreateInputConnection(info))
+                assertEquals(
+                    InputType.TYPE_TEXT_VARIATION_PASSWORD,
+                    info.inputType and InputType.TYPE_MASK_VARIATION
+                )
+                val noLearning = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+                assertEquals(noLearning, info.imeOptions and noLearning)
+
+                editor.selectAll()
+                assertTrue(connection.commitText("typed-", 1))
+                assertEquals("typed-", editor.text.toString())
+                clipboard.setPrimaryClip(ClipData.newPlainText("Test credential", "pasted"))
+                assertTrue(editor.onTextContextMenuItem(android.R.id.paste))
+                assertEquals("typed-pasted", editor.text.toString())
+            }
+        }
     }
 
     @Test
