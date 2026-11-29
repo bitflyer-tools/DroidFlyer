@@ -13,17 +13,22 @@ import com.unhappychoice.droidflyer.infrastructure.bitflyer.http.request.CancelC
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.model.ChildOrder
 import com.unhappychoice.droidflyer.presentation.presenter.OrdersPresenter
 import io.reactivex.rxjava3.core.Completable
+import io.reactivex.rxjava3.core.Observable
 import io.reactivex.rxjava3.plugins.RxJavaPlugins
 import io.reactivex.rxjava3.schedulers.TestScheduler
 import mortar.MortarScope
 import mortar.bundler.BundleServiceRunner
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.kodein.di.DI
 import org.kodein.di.bindInstance
+import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
@@ -56,13 +61,7 @@ class OrdersViewTest {
         val state = PrivateTradingState(api).apply { orders.value = listOf(activeOrder()) }
         val presenter = OrdersPresenter(state) { error("Unexpected refresh after failed cancellation") }
 
-        Robolectric.buildActivity(OrdersHost::class.java).setup().use { controller ->
-            val host = controller.get()
-            host.setTheme(R.style.AppTheme)
-            val binding = OrdersViewBinding.inflate(host.layoutInflater)
-            binding.root.inject(DI { bindInstance { presenter } })
-            host.setContentView(binding.root)
-
+        withOrdersView(presenter) { host, binding ->
             val row = binding.orderList.bindFirstRow()
             row.findViewById<View>(R.id.cancel).performClick()
             ioScheduler.triggerActions()
@@ -72,6 +71,46 @@ class OrdersViewTest {
             val message = host.findViewById<TextView>(com.google.android.material.R.id.snackbar_text)
             assertEquals(host.getString(R.string.order_cancellation_failed, "JRF-active"), message?.text?.toString())
             assertEquals(1, binding.orderList.adapter?.itemCount)
+        }
+    }
+
+    @Test
+    fun fillsTabShowsLoadFailureAndRefreshRecoversToEmptyHistory() {
+        val api = mock<APIClientV1>()
+        whenever(api.getParentOrders(eq("FX_BTC_JPY"), anyOrNull(), anyOrNull(), anyOrNull()))
+            .thenReturn(Observable.just(emptyList()))
+        whenever(api.getMyExecutions(50, null, "FX_BTC_JPY"))
+            .thenReturn(Observable.error(IOException("Connection lost")), Observable.just(emptyList()))
+        val presenter = OrdersPresenter(PrivateTradingState(api)) {}
+
+        withOrdersView(presenter) { host, binding ->
+            requireNotNull(binding.ordersTabs.getTabAt(1)).select()
+            assertEquals(View.VISIBLE, binding.fillsPanel.visibility)
+            assertEquals(host.getString(R.string.loading_fills), binding.fillStatus.text.toString())
+            assertFalse(binding.refreshFills.isEnabled)
+
+            ioScheduler.triggerActions()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(View.VISIBLE, binding.fillStatus.visibility)
+            assertEquals(host.getString(R.string.fill_request_failed), binding.fillStatus.text.toString())
+            assertTrue(binding.refreshFills.isEnabled)
+
+            binding.refreshFills.performClick()
+            ioScheduler.triggerActions()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(View.VISIBLE, binding.fillStatus.visibility)
+            assertEquals(host.getString(R.string.no_fills), binding.fillStatus.text.toString())
+        }
+    }
+
+    private fun withOrdersView(presenter: OrdersPresenter, check: (OrdersHost, OrdersViewBinding) -> Unit) {
+        Robolectric.buildActivity(OrdersHost::class.java).setup().use { controller ->
+            val host = controller.get()
+            host.setTheme(R.style.AppTheme)
+            val binding = OrdersViewBinding.inflate(host.layoutInflater)
+            binding.root.inject(DI { bindInstance { presenter } })
+            host.setContentView(binding.root)
+            check(host, binding)
         }
     }
 
