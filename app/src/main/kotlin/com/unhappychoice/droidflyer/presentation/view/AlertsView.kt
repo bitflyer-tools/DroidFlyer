@@ -50,8 +50,14 @@ class AlertsView(context: Context?, attr: AttributeSet?) : BaseView(context, att
     }
 
     private fun addAlert() {
-        val targetPrice = binding.alertPriceTextView.text.toString().toLongOrNull()
-        if (targetPrice == null) return
+        val priceInput = binding.alertPriceTextView
+        val input = priceInput.text.toString()
+        if (input.isBlank()) return
+        val targetPrice = input.toLongOrNull()
+        if (targetPrice == null || targetPrice <= 0) {
+            priceInput.error = context.getString(R.string.alert_invalid_price)
+            return
+        }
 
         val direction = if (binding.alertDirectionAbove.isChecked) PriceAlertDirection.ABOVE else PriceAlertDirection.BELOW
         if (presenter.addAlert(targetPrice, direction)) {
