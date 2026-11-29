@@ -41,3 +41,7 @@ See [FAQ and troubleshooting](docs/troubleshooting.md) if credentials, orders, o
 ## Author
 
 [@unhappychoice](https://unhappychoice.com)
+
+## License
+
+DroidFlyer is licensed under the [Apache License 2.0](LICENSE).
