@@ -61,6 +61,8 @@ internal class StopOrderService(
     private val refreshReads = StopOrderFallbackReads(io)
     private val waitingOrUnknown = setOf(StopOrderStatus.WAITING, StopOrderStatus.UNKNOWN)
     private val events = LinkedHashMap<String, ParentOrderEvent>()
+    private var childEventEvictionCount = 0L
+    private val childEvents = LinkedHashMap<String, ChildEventEvidence>()
     private val childTerminations = LinkedHashMap<String, ChildOrderEvent>()
 
     init {
@@ -80,6 +82,8 @@ internal class StopOrderService(
         channelGapOpen = false
         channelGapCount = 0
         events.clear()
+        childEvents.clear()
+        childEventEvictionCount = 0L
         childTerminations.clear()
         observeSubmissionState(account)
         orders.value = emptyList()
@@ -205,17 +209,23 @@ internal class StopOrderService(
 
         val updates = batch.filter {
             it.productCode == "FX_BTC_JPY" && it.affectsStopOrderStatus() &&
-                it.terminationStatus() != null && !it.childOrderAcceptanceId.isNullOrBlank()
+                !it.childOrderAcceptanceId.isNullOrBlank()
         }
         updates.forEach { event ->
             val id = event.childOrderAcceptanceId
+            childEvents[id] = childEvents[id]?.record(event) ?: ChildEventEvidence(event)
+            if (event.terminationStatus() == null) return@forEach
             val previous = childTerminations[id]
             if (previous == null || event.eventDate.toEventInstantNanos() >= previous.eventDate.toEventInstantNanos()) {
                 childTerminations[id] = event
             }
         }
+        while (childEvents.size > 200) {
+            childEvents.remove(childEvents.keys.first())
+            childEventEvictionCount++
+        }
         while (childTerminations.size > 200) childTerminations.remove(childTerminations.keys.first())
-        if (updates.isNotEmpty()) orders.value = orders.value.map(::applyEvent)
+        if (updates.any { it.terminationStatus() != null }) orders.value = orders.value.map(::applyEvent)
     }
 
     fun onPrivateChannelAvailability(ready: Boolean) {
@@ -356,7 +366,10 @@ internal class StopOrderService(
         if (!isCurrentScan()) return
         val recover = recoverOnRefresh || privateChannelsUnavailable || update >= Refresh.CHILD
         val previous = orders.value.associateBy { it.acceptanceId }
-        val knownEvents = events.mapValues { it.value.eventType }
+        val knownEvents = events.toMap()
+        val childEventRevisions = childEvents.mapValues { (_, evidence) -> evidence.revision }
+        val verificationEvictionCount = childEventEvictionCount
+        val verificationGapCount = channelGapCount.takeIf { orderEventsReady }
         val canConfirmWaitingFromRest = canUseRestWaitingEvidence
         val canOfferRecovery = orderEventsReady && channelGapCount > 0
         val gapAtStart = channelGapCount
@@ -383,7 +396,8 @@ internal class StopOrderService(
         val request = Observable.just(parents, history).concatMap { source ->
             source.concatMap { (row, activeAndOutstanding) ->
                 val cached = refreshed[row.parentOrderAcceptanceId] ?: previous[row.parentOrderAcceptanceId]
-                val realtimeEvent = knownEvents[row.parentOrderAcceptanceId]
+                val parentEvent = knownEvents[row.parentOrderAcceptanceId]
+                val realtimeEvent = parentEvent?.eventType
                 val event = realtimeEvent?.takeUnless { it == "ORDER" } ?: cached?.event
                 val parent = row.copy(executedSize = maxOf(row.executedSize, cached?.parent?.executedSize ?: 0.0))
                 loadStop(client, parent, cached?.triggerPrice, refreshReads).concatMap { stop ->
@@ -395,11 +409,30 @@ internal class StopOrderService(
                         waitingConfirmed = realtimeEvent == "ORDER" || restWaitingConfirmed,
                         restWaitingConfirmed = restWaitingConfirmed
                     )
+                    val terminal = row.parentOrderState in terminalOrderStates
+                    val verification = cached?.childVerification?.takeIf { terminal }
+                    val needsReverification = verification != null ||
+                        (terminal && cached?.childVerificationPending == true)
                     when {
-                        updated.status == StopOrderStatus.TRIGGERED ||
+                        verification != null && verificationGapCount != null &&
+                            verification.channelGapCount == verificationGapCount && verification.parent == row &&
+                            verification.parentEvent == parentEvent &&
+                            verification.childEventEvictionCount == verificationEvictionCount &&
+                            verification.childEventRevision == verification.childAcceptanceId?.let(childEventRevisions::get) ->
+                            Observable.just(updated.copy(childVerification = verification))
+                        needsReverification || updated.status == StopOrderStatus.TRIGGERED ||
                             updated.isPartiallyExecuted ||
                             (update >= Refresh.CHILD && updated.childTermination != null) ->
-                            reconcileMarketChild(client, updated, refreshReads)
+                            reconcileMarketChild(
+                                client, updated.copy(childVerificationPending = needsReverification), refreshReads
+                            ) { childId ->
+                                val acceptanceId = childId?.takeIf(String::isNotBlank)
+                                    ?: parentEvent?.childOrderAcceptanceId
+                                StopChildVerification(
+                                    row, parentEvent, acceptanceId, acceptanceId?.let(childEventRevisions::get),
+                                    verificationGapCount, verificationEvictionCount
+                                ).takeIf { terminal }
+                            }
                         parent.parentOrderState == "ACTIVE" &&
                             updated.status in waitingOrUnknown &&
                             (cached?.triggerPrice == null || !cached.triggerVerified || !cached.waitingConfirmed ||
@@ -428,7 +461,7 @@ internal class StopOrderService(
                 recoverOnRefresh = incomplete
                 orders.value = latest.map { applyEvent(currentWaitingEvidence(it)) }
                 if (!isCurrentScan()) return@subscribe
-                scheduleFallbackRefresh(incomplete || historyFailed)
+                scheduleFallbackRefresh(incomplete || historyFailed || latest.any { it.childVerificationPending })
                 loadFailed.value = incomplete || historyFailed
                 if (isCurrentScan()) finishRefresh()
             }
@@ -590,6 +623,27 @@ internal class StopOrderService(
         val invalidatedCancellations = mutableSetOf<String>()
     }
 
+    private data class ChildEventEvidence(
+        val latestEvent: ChildOrderEvent,
+        val lastExecution: ChildOrderEvent? = latestEvent.takeIf { it.isExecution() },
+        val revision: Long = 1
+    ) {
+        fun record(event: ChildOrderEvent): ChildEventEvidence = when {
+            event == latestEvent -> this
+            event.isAtLeastAsRecentAs(latestEvent) ->
+                ChildEventEvidence(event, event.takeIf { it.isExecution() } ?: lastExecution, revision + 1)
+            event.isExecution() && event != lastExecution ->
+                copy(lastExecution = event, revision = revision + 1)
+            else -> this
+        }
+
+        private fun ChildOrderEvent.isAtLeastAsRecentAs(previous: ChildOrderEvent): Boolean {
+            val dateOrder = eventDate.toEventInstantNanos().compareTo(previous.eventDate.toEventInstantNanos())
+            if (dateOrder != 0) return dateOrder > 0
+            return !isExecution() || !previous.isExecution() || compareValues(execId, previous.execId) >= 0
+        }
+    }
+
     private enum class Refresh { REGULAR, PARENT, CHILD, RECOVERY }
 
     private class IneligibleCancellation : RuntimeException()
@@ -597,14 +651,19 @@ internal class StopOrderService(
     private fun reconcileMarketChild(
         client: APIClientV1,
         stop: StopOrder,
-        reads: StopOrderFallbackReads? = null
+        reads: StopOrderFallbackReads? = null,
+        verification: (String?) -> StopChildVerification? = { null }
     ): Observable<StopOrder> =
         stopOrderRead(reads) { client.getParentChildOrders(stop.parent.parentOrderId) }
             .map { children ->
                 val marketOrder = children.firstOrNull { it.childOrderType == "MARKET" }
+                val childVerification = marketOrder?.let { verification(it.childOrderAcceptanceId) }
+                val childIsTerminal = marketOrder?.childOrderState in terminalOrderStates
                 if (marketOrder == null) stop else stop.copy(
                     parent = stop.parent.copy(executedSize = maxOf(stop.parent.executedSize, marketOrder.executedSize)),
                     event = stop.event ?: "TRIGGER",
+                    childVerification = childVerification.takeIf { childIsTerminal },
+                    childVerificationPending = childVerification != null && !childIsTerminal,
                     childTermination = when (marketOrder.childOrderState) {
                         "CANCELED" -> StopOrderStatus.CANCELED
                         "EXPIRED" -> StopOrderStatus.EXPIRED
@@ -658,6 +717,7 @@ internal class StopOrderService(
     }
 
     private companion object {
+        val terminalOrderStates = setOf("COMPLETED", "CANCELED", "EXPIRED", "REJECTED")
         val activeSubmissions = ConcurrentHashMap.newKeySet<String>()
     }
 }
