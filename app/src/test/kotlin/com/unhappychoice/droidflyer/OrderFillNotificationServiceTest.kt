@@ -51,6 +51,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import retrofit2.HttpException
 import retrofit2.Response
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.math.BigDecimal
@@ -204,13 +205,53 @@ class OrderFillNotificationServiceTest {
     }
 
     @Test
-    fun notifiesWhenConnectionIsLostWithActiveOrders() {
-        assertConnectionTimeout { account ->
+    fun resumesOrderChecksAndFillNotificationsAfterProlongedDisconnection() {
+        val application = RuntimeEnvironment.getApplication() as DroidFlyerApplication
+        val preference = testAPITokenPreference(application)
+        preference.save(APICredentials("key", "secret"))
+        val gson = GsonBuilder().setFieldNamingPolicy(FieldNamingPolicy.LOWER_CASE_WITH_UNDERSCORES).create()
+        val account = TestSocket()
+        var checks = 0
+        OrderFillNotificationService.openOrdersCheck = {
+            checks++
+            Observable.just(OrderStatus.ACTIVE)
+        }
+        OrderFillNotificationService.sessionFactory = {
+            RealtimeSession(RealtimeClient(gson, preference, TestSocket(), publicFeed = false) { account })
+        }
+
+        val controller = Robolectric.buildService(OrderFillNotificationService::class.java).create()
+        try {
+            val service = controller.get()
+            service.onStartCommand(startIntent(), 0, 1)
+            time.triggerActions()
             account.authenticate()
             time.triggerActions()
-            time.advanceTimeBy(29, TimeUnit.SECONDS)
+            assertEquals(1, checks)
+
             account.loseConnection()
+            time.advanceTimeBy(5, TimeUnit.MINUTES)
+            assertFalse(shadowOf(service).isStoppedBySelf)
+            assertFalse(application.orderFillNotifications.subscriptionsReady.value)
+            assertEquals(1, checks)
+
+            account.connect()
+            account.authenticate()
             time.triggerActions()
+            assertTrue(application.orderFillNotifications.subscriptionsReady.value)
+            assertEquals(2, checks)
+
+            account.receiveEvent("EXECUTION")
+            time.triggerActions()
+            val notifications = shadowOf(service.getSystemService(NotificationManager::class.java))
+            assertEquals(
+                listOf(service.getString(R.string.order_executed, "FX_BTC_JPY", "BUY", 0.01, "1000000")),
+                notifications.allNotifications.mapNotNull {
+                    it.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
+                }
+            )
+        } finally {
+            controller.destroy()
         }
     }
 
@@ -405,14 +446,18 @@ class OrderFillNotificationServiceTest {
     }
 
     @Test
-    fun retriesAfterOrderCheckTimesOutAndKeepsReceivingFills() {
+    fun retriesRepeatedNetworkFailuresAndKeepsReceivingFills() {
         val account = TestSocket()
         val gson = GsonBuilder().setFieldNamingPolicy(FieldNamingPolicy.LOWER_CASE_WITH_UNDERSCORES).create()
         val preference = testAPITokenPreference(RuntimeEnvironment.getApplication())
         preference.save(APICredentials("key", "secret"))
         var checks = 0
         OrderFillNotificationService.openOrdersCheck = {
-            if (++checks == 2) Observable.error(TimeoutException()) else Observable.just(OrderStatus.EMPTY)
+            when (++checks) {
+                2, 4 -> Observable.error(TimeoutException())
+                3 -> Observable.error(IOException("Network unavailable"))
+                else -> Observable.just(OrderStatus.EMPTY)
+            }
         }
         OrderFillNotificationService.sessionFactory = {
             RealtimeSession(RealtimeClient(gson, preference, TestSocket(), publicFeed = false) { account })
@@ -425,8 +470,8 @@ class OrderFillNotificationServiceTest {
             time.triggerActions()
             account.authenticate()
             time.triggerActions()
-            time.advanceTimeBy(15, TimeUnit.SECONDS)
-            assertEquals(2, checks)
+            time.advanceTimeBy(45, TimeUnit.SECONDS)
+            assertEquals(4, checks)
             assertFalse(shadowOf(service).isStoppedBySelf)
 
             account.receiveEvent("EXECUTION")
@@ -437,10 +482,10 @@ class OrderFillNotificationServiceTest {
             })
 
             time.advanceTimeBy(15, TimeUnit.SECONDS)
-            assertEquals(3, checks)
+            assertEquals(5, checks)
             assertFalse(shadowOf(service).isStoppedBySelf)
             time.advanceTimeBy(15, TimeUnit.SECONDS)
-            assertEquals(4, checks)
+            assertEquals(6, checks)
             assertTrue(shadowOf(service).isStoppedBySelf)
         } finally {
             controller.destroy()
@@ -523,7 +568,7 @@ class OrderFillNotificationServiceTest {
             expectedChecks = 6,
             messageId = R.string.order_fill_monitoring_check_error
         ) { check ->
-            if (check == 3) Observable.just(OrderStatus.ACTIVE) else Observable.error(TimeoutException())
+            if (check == 3) Observable.just(OrderStatus.ACTIVE) else Observable.error(HttpException(Response.error<Any>(500, "".toResponseBody())))
         }
     }
 

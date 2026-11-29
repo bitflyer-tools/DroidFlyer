@@ -128,7 +128,7 @@
     <string name="order_fill_monitoring_parent_permission_warning">DroidFlyer cannot check for active parent orders. Monitoring stops after two checks find no active child orders. Allow this API key to view parent orders.</string>
     <string name="order_fill_monitoring_permission_error">Order monitoring stopped. Check that your bitFlyer API key can view active orders.</string>
     <string name="order_fill_monitoring_check_error">Order monitoring stopped after repeated failures to check active orders.</string>
-    <string name="order_fill_monitoring_connection_timeout">Order monitoring stopped because the real-time connection to bitFlyer could not be established or restored in time.</string>
+    <string name="order_fill_monitoring_connection_timeout">Order monitoring stopped because the real-time connection to bitFlyer could not be established in time.</string>
     <string name="order_fill_monitoring_runtime_limit">Order monitoring stopped because Android reached its background time limit. Open Settings in DroidFlyer to start monitoring again.</string>
     <string name="stale_value">%1$s (stale)</string>
     <string name="position_unavailable">Position unavailable</string>

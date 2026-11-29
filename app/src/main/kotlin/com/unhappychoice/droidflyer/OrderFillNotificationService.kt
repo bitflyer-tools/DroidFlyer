@@ -27,7 +27,9 @@ import io.reactivex.rxjava3.schedulers.Schedulers
 import org.kodein.di.direct
 import org.kodein.di.instance
 import retrofit2.HttpException
+import java.io.IOException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicInteger
 
 /** Watches for order outcomes while the account has open Crypto CFD orders. */
@@ -103,6 +105,7 @@ class OrderFillNotificationService : Service() {
             }
         }
 
+        var hasConnected = false
         orderChecks = realtime.privateChannelAvailability
             .startWithItem(PrivateEvent(false) { true })
             .observeOn(androidMainThreadScheduler())
@@ -110,10 +113,17 @@ class OrderFillNotificationService : Service() {
             .distinctUntilChanged { it.value }
             .doOnNext { updateMonitoringStatus(app, it.value) }
             .switchMap { availability ->
-                if (availability.value) checkUntilIdle(app, availability)
-                else Observable.timer(CONNECTION_TIMEOUT_SECONDS, TimeUnit.SECONDS, androidMainThreadScheduler())
-                    .doOnNext { notifyOutcome(getString(R.string.order_fill_monitoring_connection_timeout)) }
-                    .map { true }
+                when {
+                    availability.value -> {
+                        hasConnected = true
+                        checkUntilIdle(app, availability)
+                    }
+                    hasConnected -> Observable.interval(ORDER_CHECK_SECONDS, TimeUnit.SECONDS, androidMainThreadScheduler())
+                        .map { !notificationsAllowed(this) }
+                    else -> Observable.timer(CONNECTION_TIMEOUT_SECONDS, TimeUnit.SECONDS, androidMainThreadScheduler())
+                        .doOnNext { notifyOutcome(getString(R.string.order_fill_monitoring_connection_timeout)) }
+                        .map { true }
+                }
             }
             .filter { it }
             .take(1)
@@ -161,6 +171,7 @@ class OrderFillNotificationService : Service() {
                 )
             },
             onFailure = { error ->
+                if (error is IOException || error is TimeoutException) return@fold OrderChecks()
                 val message = when {
                     (error as? HttpException)?.code() in listOf(401, 403) ->
                         R.string.order_fill_monitoring_permission_error
