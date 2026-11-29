@@ -253,6 +253,7 @@ class MainActivityNavigationTest {
 
                 assertEquals(adapter, order.viewPager.adapter)
                 assertEquals(4, order.tabLayout.tabCount)
+                assertEquals(activity.getString(R.string.stop), order.tabLayout.getTabAt(2)?.text?.toString())
                 assertEquals(4, order.viewPager.adapter?.count)
                 assertEquals(1, ReflectionHelpers.getField<List<TabLayout.OnTabSelectedListener>>(
                     order.tabLayout, "selectedListeners"

@@ -16,12 +16,14 @@ under **Order** → **Limit** before connecting an account.
   its acceptance ID to confirm the order filled. **Limit** shows the live
   order book and lets you select a price level for a limit order. Use
   **Grouping** to change how the book combines price levels.
-- **Order** → **Stop** places a Crypto CFD stop order: choose Buy or Sell, a
-  quantity, and a trigger price, then review and submit. When the trigger
-  price is reached, bitFlyer submits a market order; the execution price may
-  differ from the trigger price. Reviewing and canceling stop orders needs
-  the **Receive order events** permission; see
-  [Stop orders](troubleshooting.md#stop-orders) if it's unavailable.
+- **Order** → **Stop** is unavailable in v2.2.0 and requires a
+  [build from source](../README.md#installation). To place a Crypto CFD stop
+  order, choose Buy or Sell, a quantity, and a trigger price, then review and
+  submit. When the trigger price is reached, bitFlyer submits a market order;
+  the execution price may differ from the trigger price. To review or cancel
+  stop orders, enable **Receive order events**. See the
+  [Stop orders troubleshooting guide](troubleshooting.md#stop-orders) for
+  help with order events.
 - **Order** → **Orders** → **Active** lists active child orders and stop
   orders waiting to trigger, and lets you cancel them. **Fills** shows recent
   executions for your account. Tap **Refresh** to reload them or **Load
@@ -53,8 +55,9 @@ in the background with the screen off.
 ## Private REST API permissions
 
 Enable the permissions for the features you use on your bitFlyer API key.
-The endpoint paths identify the corresponding operations in the bitFlyer
-Lightning API.
+The stop-order permissions apply to a [build from source](../README.md#installation)
+with the **Stop** tab. The endpoint paths identify the corresponding operations
+in the bitFlyer Lightning API.
 
 | Feature | Endpoint |
 | --- | --- |
