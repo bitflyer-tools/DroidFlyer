@@ -38,7 +38,7 @@ internal class PriceAlertService : Service() {
             executionFeed.events.observeOn(androidMainThreadScheduler())
         ) { alert -> notifyPriceAlertTriggered(alert) }
         executionFeed.connect()
-        preference.alertsChanged.startWithItem(preference.read())
+        preference.alerts
             .subscribeNext { if (it.isEmpty()) stopSelf() }
             .addTo(bag)
     }

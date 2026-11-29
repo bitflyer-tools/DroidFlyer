@@ -66,6 +66,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLog
 import java.math.BigDecimal
 import java.util.Date
 import java.util.concurrent.CountDownLatch
@@ -336,8 +337,10 @@ class RealtimeClientTest {
         account.authAck!!.call()
         val firstChildAck = account.subscriptionAcks.getValue("child_order_events")
         val firstParentAck = account.subscriptionAcks.getValue("parent_order_events")
-        firstParentAck.call(JSONObject().put("message", "Permission denied"))
+        val error = JSONObject().put("message", "Permission denied").put("account", "dummy-subscription-account")
+        firstParentAck.call(error)
         availability.assertValue(false)
+        assertPrivateFailureLog("Subscription failed", error)
 
         client.updateAccount {}
         val replacement = accountSockets.last()
@@ -699,9 +702,13 @@ class RealtimeClientTest {
         authentication.triggerActions()
         val account = accountSockets.single()
         val orders = client.childOrderEvents.test()
+        val availability = client.privateChannelAvailability.map { it.value }.test()
+        val error = JSONObject().put("message", "Authentication denied").put("account", "dummy-auth-account")
 
         account.receive(Socket.EVENT_CONNECT)
-        account.authAck!!.call("denied")
+        account.authAck!!.call(error)
+        availability.assertValue(false)
+        assertPrivateFailureLog("Authentication failed", error)
         account.receive("child_order_events", JSONArray())
 
         orders.assertNoValues()
@@ -1028,6 +1035,13 @@ class RealtimeClientTest {
                 Execution(124, "SELL", 99.0, 0.5, Date(1577836801000L), "buy-124", "sell-124")
             )
         )
+    }
+
+    private fun assertPrivateFailureLog(expectedMessage: String, error: JSONObject) {
+        assertTrue(ShadowLog.getLogsForTag("Socket").any { it.msg == expectedMessage })
+        val messages = ShadowLog.getLogs().map { it.msg.orEmpty() }
+        assertFalse(messages.any { it.contains(error.getString("account")) })
+        assertFalse(messages.any { it.contains(error.toString()) })
     }
 
     private fun stopOrderApi(): APIClientV1 {
