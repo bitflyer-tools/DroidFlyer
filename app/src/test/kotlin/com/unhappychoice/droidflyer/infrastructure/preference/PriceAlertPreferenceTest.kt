@@ -57,6 +57,24 @@ class PriceAlertPreferenceTest {
     }
 
     @Test
+    fun nonPositiveTargetsAreRejectedWithoutConsumingSlots() {
+        val store = PriceAlertPreference(context)
+        val snapshots = store.alerts.test()
+        PriceAlertDirection.entries.forEach { direction ->
+            assertNull(store.add(0, direction))
+            assertNull(store.add(-1, direction))
+        }
+        assertTrue(store.read().isEmpty())
+        snapshots.assertValues(emptyList())
+        assertNull(storage.getString("alerts", null))
+
+        repeat(PriceAlertPreference.MAX_ALERTS) {
+            assertNotNull(store.add((it + 1).toLong(), PriceAlertDirection.ABOVE))
+        }
+        assertEquals(PriceAlertPreference.MAX_ALERTS, store.read().size)
+    }
+
+    @Test
     fun addingBeyondTheLimitIsRejected() {
         val store = PriceAlertPreference(context)
         repeat(PriceAlertPreference.MAX_ALERTS) {
