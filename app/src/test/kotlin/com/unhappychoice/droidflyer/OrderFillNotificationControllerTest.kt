@@ -47,7 +47,7 @@ class OrderFillNotificationControllerTest {
             controller.startMonitoring()
             assertEquals(listOf(true), states)
 
-            preference.saveIfChanged(APICredentials("new-key", "new-secret"), preference.credentialsGeneration)
+            preference.applyValidatedCredentials(APICredentials("new-key", "new-secret"), preference.credentialsGeneration)
             shadowOf(Looper.getMainLooper()).idle()
             assertEquals(listOf(true), states)
 

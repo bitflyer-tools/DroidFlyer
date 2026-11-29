@@ -21,6 +21,7 @@ import com.unhappychoice.droidflyer.di.loadTradingAccount
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.http.APIClient
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.model.ChildOrderEvent
 import com.unhappychoice.droidflyer.infrastructure.preference.StopSubmissionPreference
+import com.unhappychoice.droidflyer.infrastructure.service.PriceAlertService
 import com.unhappychoice.droidflyer.presentation.executionMessage
 import com.unhappychoice.droidflyer.presentation.core.GsonParceler
 import com.unhappychoice.droidflyer.presentation.core.ScreenChanger
@@ -109,7 +110,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        (application as DroidFlyerApplication).orderFillNotifications.stopIfNotificationsDisabled()
+        val app = application as DroidFlyerApplication
+        app.orderFillNotifications.stopIfNotificationsDisabled()
+        if (app.priceAlertPreference.read().isNotEmpty()) PriceAlertService.start(this)
     }
 
     override fun onDestroy() {

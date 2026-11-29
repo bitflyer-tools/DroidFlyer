@@ -261,7 +261,8 @@ class OrderFillNotificationServiceTest {
             time.triggerActions()
             previousAccount.receiveEvent("EXECUTION")
 
-            assertTrue(preference.saveIfChanged(APICredentials("new-key", "new-secret"), preference.credentialsGeneration))
+            val generation = preference.credentialsGeneration
+            assertEquals(generation + 1, preference.applyValidatedCredentials(APICredentials("new-key", "new-secret"), generation))
             assertTrue(previousAccount.connected())
             previousAccount.receiveEvent("EXECUTION")
             time.triggerActions()

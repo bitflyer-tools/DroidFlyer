@@ -63,6 +63,20 @@ in **Setting**. Notifications cover events received during monitoring.
 See [Android's foreground service time limits](https://developer.android.com/develop/background-work/services/fgs/timeout)
 and [FAQ and troubleshooting](troubleshooting.md#order-fill-notifications).
 
+## Price alerts
+
+Under **Setting** → **Price Alerts**, enter a target price in JPY, choose
+**Above** or **Below**, and tap **Add alert** to watch the Crypto CFD
+(BTC-CFD/JPY) market price. You can have up to 10 alerts at a time.
+
+An alert posts a system notification when the market crosses the target
+price and is then removed automatically. If DroidFlyer or the Price
+Alerts notification channel is blocked, the alert stays saved and can
+notify you on a later crossing after notifications are enabled. Open
+DroidFlyer to resume monitoring saved alerts after the app has been
+stopped. While the foreground service is running, monitoring continues
+in the background with the screen off.
+
 ## Private REST API permissions
 
 Enable the permissions for the features you use on your bitFlyer API key.
@@ -81,7 +95,11 @@ Lightning API.
 | Cancel an active order | `POST /v1/me/cancelchildorder` |
 | Clear all positions | `GET /v1/me/getpositions`, `POST /v1/me/sendchildorder`, `GET /v1/me/getchildorders` |
 | Submit or track a stop order | `POST /v1/me/sendparentorder`, `GET /v1/me/getparentorders`, `GET /v1/me/getparentorder`, `GET /v1/me/getchildorders` |
-| Cancel a stop order | `POST /v1/me/cancelparentorder` |
+| Cancel a stop order | `GET /v1/me/getparentorders`, `GET /v1/me/getchildorders`, `POST /v1/me/cancelparentorder` |
+
+Before sending a cancellation request, DroidFlyer reads active parent orders and
+checks for a triggered child order to verify that the stop order is still waiting
+to trigger.
 
 Stop orders and order monitoring also need the **Receive order events** permission,
 enabled separately from the REST permissions above, to receive updates over

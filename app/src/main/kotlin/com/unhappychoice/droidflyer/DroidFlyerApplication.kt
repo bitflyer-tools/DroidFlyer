@@ -2,7 +2,9 @@ package com.unhappychoice.droidflyer
 
 import android.app.Application
 import com.unhappychoice.droidflyer.di.applicationModule
+import com.unhappychoice.droidflyer.infrastructure.notification.createPriceAlertNotificationChannel
 import com.unhappychoice.droidflyer.infrastructure.preference.APITokenPreference
+import com.unhappychoice.droidflyer.infrastructure.preference.PriceAlertPreference
 import mortar.MortarScope
 import org.kodein.di.DI
 
@@ -17,6 +19,8 @@ class DroidFlyerApplication : Application() {
         }
     }
 
+    internal val priceAlertPreference by lazy { PriceAlertPreference(this) }
+
     private val scope by lazy {
         MortarScope.buildRootScope().build("root_scope")
     }
@@ -24,6 +28,7 @@ class DroidFlyerApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         orderFillNotifications.observeUnlink()
+        createPriceAlertNotificationChannel()
     }
 
     override fun getSystemService(name: String): Any? {

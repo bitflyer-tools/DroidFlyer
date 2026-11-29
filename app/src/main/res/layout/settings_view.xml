@@ -58,6 +58,12 @@
         android:visibility="gone"
         android:text="@string/open_notification_settings"/>
 
+    <Button
+        android:id="@+id/priceAlertsButton"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="@string/price_alerts"/>
+
     <CheckBox
         android:id="@+id/corporateAccount"
         android:layout_width="wrap_content"

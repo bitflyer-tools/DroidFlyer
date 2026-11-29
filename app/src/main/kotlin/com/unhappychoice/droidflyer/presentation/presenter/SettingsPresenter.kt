@@ -16,6 +16,7 @@ import io.reactivex.rxjava3.core.Observable
 import io.reactivex.rxjava3.disposables.CompositeDisposable
 import io.reactivex.rxjava3.disposables.Disposable
 import io.reactivex.rxjava3.kotlin.addTo
+import io.reactivex.rxjava3.kotlin.subscribeBy
 import io.reactivex.rxjava3.subjects.CompletableSubject
 import mortar.ViewPresenter
 import retrofit2.HttpException
@@ -62,12 +63,12 @@ class SettingsPresenter internal constructor(
                 pendingSave = null
                 completion.onComplete()
             }
-            .subscribe(
-                {
+            .subscribeBy(
+                onNext = {
                     Snackbar.make(snackbarAnchor, R.string.api_key_saved, Snackbar.LENGTH_SHORT).show()
                     if (!wasLinked && accountLinked.value) requestNotificationPermission()
                 },
-                { error ->
+                onError = { error ->
                     Snackbar.make(snackbarAnchor, credentialSaveErrorMessage(error), Snackbar.LENGTH_LONG).show()
                 }
             )
@@ -82,19 +83,17 @@ class SettingsPresenter internal constructor(
         return cleared
     }
 
-    internal fun saveCredentials(): Observable<List<Map<String, Any>>> {
+    internal fun saveCredentials(): Observable<Long> {
         val submitted = APICredentials(key.value, secret.value)
         val generation = preference.credentialsGeneration
         return validateCredentials(submitted, generation)
-            .filter { generation == preference.credentialsGeneration }
-            .map { balance -> balance to preference.saveIfChanged(submitted, generation) }
-            .subscribeOnIoObserveOnUI()
-            // A successful save bumps the generation itself, so expect generation + 1 in that case.
-            .filter { (_, changed) -> preference.credentialsGeneration == generation + if (changed) 1 else 0 }
-            .map { (balance, _) ->
-                accountLinked.value = submitted.isConfigured
-                balance
+            .flatMap {
+                val appliedGeneration = preference.applyValidatedCredentials(submitted, generation)
+                if (appliedGeneration == null) Observable.empty() else Observable.just(appliedGeneration)
             }
+            .subscribeOnIoObserveOnUI()
+            .filter { appliedGeneration -> appliedGeneration == preference.credentialsGeneration }
+            .doOnNext { accountLinked.value = submitted.isConfigured }
     }
 
     private fun validateCredentials(

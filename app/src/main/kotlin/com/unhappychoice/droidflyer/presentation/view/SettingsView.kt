@@ -14,8 +14,10 @@ import com.google.android.material.snackbar.Snackbar
 import com.unhappychoice.droidflyer.OrderFillNotificationService
 import com.unhappychoice.droidflyer.R
 import com.unhappychoice.droidflyer.databinding.SettingsViewBinding
+import com.unhappychoice.droidflyer.extension.goTo
 import com.unhappychoice.droidflyer.extension.subscribeNext
 import com.unhappychoice.droidflyer.presentation.presenter.SettingsPresenter
+import com.unhappychoice.droidflyer.presentation.screen.AlertsScreen
 import com.unhappychoice.droidflyer.presentation.style.DefaultStyle
 import com.unhappychoice.droidflyer.presentation.view.core.BaseView
 import com.unhappychoice.droidflyer.presentation.view.core.clicks
@@ -89,6 +91,10 @@ class SettingsView(context: Context?, attr: AttributeSet?) : BaseView(context, a
 
         binding.saveButton.clicks()
             .subscribeNext { if (binding.saveButton.isEnabled) presenter.save() }
+            .addTo(bag)
+
+        binding.priceAlertsButton.clicks()
+            .subscribeNext { presenter.goTo(context, AlertsScreen()) }
             .addTo(bag)
 
         binding.unlinkButton.clicks()
@@ -174,5 +180,7 @@ class SettingsView(context: Context?, attr: AttributeSet?) : BaseView(context, a
         binding.notificationSettingsButton.setBackgroundColor(DefaultStyle.darkerPrimaryColor)
         binding.enableNotificationsButton.setTextColor(DefaultStyle.accentColor)
         binding.enableNotificationsButton.setBackgroundColor(DefaultStyle.darkerPrimaryColor)
+        binding.priceAlertsButton.setTextColor(DefaultStyle.accentColor)
+        binding.priceAlertsButton.setBackgroundColor(DefaultStyle.darkerPrimaryColor)
     }
 }

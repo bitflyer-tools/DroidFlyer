@@ -61,19 +61,20 @@ class APITokenPreference internal constructor(
         legacy
     }
 
-    internal fun saveIfChanged(credentials: APICredentials, generation: Long): Boolean {
-        val changed = synchronized(lock) {
-            if (generation != credentialsGeneration) return@synchronized false
+    internal fun applyValidatedCredentials(credentials: APICredentials, generation: Long): Long? {
+        val appliedGeneration = synchronized(lock) {
+            if (generation != credentialsGeneration) return null
 
             val saved = read()
-            if (saved.key == credentials.key && saved.secret == credentials.secret) return@synchronized false
-            persistCredentials(credentials)
-            credentialsGeneration++
-            realtimeGeneration++
-            true
+            if (saved.key != credentials.key || saved.secret != credentials.secret) {
+                persistCredentials(credentials)
+                credentialsGeneration++
+                realtimeGeneration++
+            }
+            credentialsGeneration
         }
-        if (changed) changes.onNext(Unit)
-        return changed
+        if (appliedGeneration != generation) changes.onNext(Unit)
+        return appliedGeneration
     }
 
     fun save(credentials: APICredentials) {

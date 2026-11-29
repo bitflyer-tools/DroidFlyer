@@ -20,6 +20,12 @@ jobs:
       JVM_OPTS: -Xmx3200m
     steps:
       - checkout
+      - run:
+          name: Verify release tag matches app version
+          command: |
+            if [ -n "${CIRCLE_TAG:-}" ]; then
+              python3 scripts/ci/check-release-version.py "$CIRCLE_TAG" app/build.gradle
+            fi
       - restore_gradle_cache
       - run:
           name: Download Dependencies
@@ -82,6 +88,10 @@ workflows:
       - test:
           filters: *branch_or_release_tag
           requires: [build]
-      - deploy:
-          filters: pipeline.git.tag matches /^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/
+      - approve-play-release:
+          type: approval
+          filters: &release_tag pipeline.git.tag matches /^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/
           requires: [test]
+      - deploy:
+          filters: *release_tag
+          requires: [approve-play-release]

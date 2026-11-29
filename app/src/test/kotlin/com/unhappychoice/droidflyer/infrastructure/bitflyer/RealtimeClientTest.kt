@@ -15,6 +15,7 @@ import com.unhappychoice.droidflyer.domain.service.StopOrderService.Cancellation
 import com.unhappychoice.droidflyer.domain.service.StopOrderStatus
 import com.unhappychoice.droidflyer.domain.service.TradingTotals
 import com.unhappychoice.droidflyer.extension.splitByComma
+import com.unhappychoice.droidflyer.infrastructure.bitflyer.CryptoCfdExecutionFeed.Event
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.http.APIClientV1
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.http.request.StopOrderRequest
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.http.request.StopSide
@@ -65,6 +66,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLog
 import java.math.BigDecimal
 import java.util.Date
 import java.util.concurrent.CountDownLatch
@@ -89,6 +91,34 @@ class RealtimeClientTest {
     @After
     fun tearDown() {
         RxJavaPlugins.reset()
+    }
+
+    @Test
+    fun priceAlertFeedSubscribesOnlyToExecutionsAcrossReconnects() {
+        preference.save(APICredentials("key", "secret"))
+        val feed = CryptoCfdExecutionFeed(gson, socket)
+        val updates = feed.events.test()
+
+        feed.connect()
+        authentication.triggerActions()
+        socket.receive(Socket.EVENT_CONNECT)
+        socket.receive(CRYPTO_CFD_EXECUTIONS_CHANNEL, JSONArray("""[{"price":12000000.0}]"""))
+        socket.receive(Socket.EVENT_DISCONNECT)
+        socket.receive(Socket.EVENT_CONNECT)
+        socket.receive(CRYPTO_CFD_EXECUTIONS_CHANNEL, JSONArray("""[{"price":13000000.0}]"""))
+
+        assertEquals(List(2) { CRYPTO_CFD_EXECUTIONS_CHANNEL }, socket.subscriptions)
+        assertEquals(0, socket.authAttempts)
+        updates.assertValueCount(3)
+            .assertValueAt(0) { it is Event.Executions && it.batch.single().price == 12_000_000.0 }
+            .assertValueAt(1, Event.Disconnected)
+            .assertValueAt(2) { it is Event.Executions && it.batch.single().price == 13_000_000.0 }
+
+        feed.disconnect()
+        socket.receive(Socket.EVENT_CONNECT)
+        socket.receive(CRYPTO_CFD_EXECUTIONS_CHANNEL, JSONArray("""[{"price":12000000.0}]"""))
+        assertEquals(2, socket.subscriptions.size)
+        updates.assertValueCount(3)
     }
 
     @Test
@@ -307,8 +337,10 @@ class RealtimeClientTest {
         account.authAck!!.call()
         val firstChildAck = account.subscriptionAcks.getValue("child_order_events")
         val firstParentAck = account.subscriptionAcks.getValue("parent_order_events")
-        firstParentAck.call(JSONObject().put("message", "Permission denied"))
+        val error = JSONObject().put("message", "Permission denied").put("account", "dummy-subscription-account")
+        firstParentAck.call(error)
         availability.assertValue(false)
+        assertPrivateFailureLog("Subscription failed", error)
 
         client.updateAccount {}
         val replacement = accountSockets.last()
@@ -670,9 +702,13 @@ class RealtimeClientTest {
         authentication.triggerActions()
         val account = accountSockets.single()
         val orders = client.childOrderEvents.test()
+        val availability = client.privateChannelAvailability.map { it.value }.test()
+        val error = JSONObject().put("message", "Authentication denied").put("account", "dummy-auth-account")
 
         account.receive(Socket.EVENT_CONNECT)
-        account.authAck!!.call("denied")
+        account.authAck!!.call(error)
+        availability.assertValue(false)
+        assertPrivateFailureLog("Authentication failed", error)
         account.receive("child_order_events", JSONArray())
 
         orders.assertNoValues()
@@ -999,6 +1035,13 @@ class RealtimeClientTest {
                 Execution(124, "SELL", 99.0, 0.5, Date(1577836801000L), "buy-124", "sell-124")
             )
         )
+    }
+
+    private fun assertPrivateFailureLog(expectedMessage: String, error: JSONObject) {
+        assertTrue(ShadowLog.getLogsForTag("Socket").any { it.msg == expectedMessage })
+        val messages = ShadowLog.getLogs().map { it.msg.orEmpty() }
+        assertFalse(messages.any { it.contains(error.getString("account")) })
+        assertFalse(messages.any { it.contains(error.toString()) })
     }
 
     private fun stopOrderApi(): APIClientV1 {
