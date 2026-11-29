@@ -44,6 +44,7 @@ fun activityModule(activity: MainActivity) = DI.Module("activity") {
     bindSingleton<LimitOrderPresenter> {
         LimitOrderPresenter(instance<CurrentStatusService>(), accountPreference = instance(), activity.resources, activity::showSnackbar)
     }
+    bindSingleton<StopOrderPresenter> { StopOrderPresenter(activity.resources, activity::showSnackbar) }
     bindSingleton<OrdersPresenter> { OrdersPresenter(instance()) }
     bindSingleton<AlertsPresenter> { AlertsPresenter(instance()) { PriceAlertService.start(activity) } }
 }
