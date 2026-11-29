@@ -43,6 +43,7 @@ import io.socket.client.Manager
 import io.socket.client.Socket
 import io.socket.emitter.Emitter
 import io.socket.thread.EventThread
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
@@ -67,6 +68,9 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLog
+import retrofit2.HttpException
+import retrofit2.Response
+import java.io.IOException
 import java.math.BigDecimal
 import java.util.Date
 import java.util.concurrent.CountDownLatch
@@ -352,6 +356,72 @@ class RealtimeClientTest {
         availability.assertValues(false, false)
         replacement.subscriptionAcks.getValue("child_order_events").call()
         availability.assertValues(false, false, true)
+    }
+
+    @Test
+    fun acceptedStopClearsReservationInBothLiveSessions() = assertSharedStopReservation(ambiguous = false) {
+        it.onNext(ParentOrderAcceptance("accepted"))
+        it.onComplete()
+    }
+
+    @Test
+    fun rejectedStopClearsReservationInBothLiveSessions() = assertSharedStopReservation(ambiguous = false) {
+        it.onError(HttpException(Response.error<ParentOrderAcceptance>(400, "Order rejected".toResponseBody())))
+    }
+
+    @Test
+    fun ambiguousStopRetainsReservationInBothLiveSessions() = assertSharedStopReservation(ambiguous = true) {
+        it.onError(IOException("Response lost"))
+    }
+
+    private fun assertSharedStopReservation(
+        ambiguous: Boolean,
+        respond: (PublishSubject<ParentOrderAcceptance>) -> Unit
+    ) {
+        val scheduler = TestScheduler()
+        val order = checkNotNull(StopOrderRequest.fromInput(StopSide.SELL, "0.01", "5000000"))
+        val api = stopOrderApi()
+        val response = PublishSubject.create<ParentOrderAcceptance>()
+        whenever(api.sendParentOrder(any())).thenReturn(response)
+
+        val sessions = List(2) {
+            val guard = StopSubmissionPreference(RuntimeEnvironment.getApplication()).forApiKey("shared")
+            StopOrderService(api, scheduler, scheduler, guard).apply { onPrivateChannelAvailability(true) }
+        }
+        val (first, second) = sessions
+        try {
+            val states = sessions.map { it.reconcilingSubmission.asObservable().test() }
+            val secondConfirmation = second.confirmation(order)
+            assertTrue(first.submit(first.confirmation(order)) {})
+            scheduler.triggerActions()
+
+            states.forEach { it.assertValues(false, true) }
+            assertFalse(second.submit(secondConfirmation) { error("Duplicate order") })
+            val recover = checkNotNull(second.confirmSubmissionRecovery())
+            assertFalse(recover())
+            scheduler.triggerActions()
+            verify(api).sendParentOrder(any())
+
+            respond(response)
+            scheduler.triggerActions()
+            if (ambiguous) {
+                states.forEach { it.assertValues(false, true) }
+                assertFalse(second.submit(secondConfirmation) { error("Submitted before recovery") })
+                assertTrue(recover())
+                scheduler.triggerActions()
+            } else {
+                assertNull(second.confirmSubmissionRecovery())
+                assertFalse(recover())
+            }
+            states.forEach { it.assertValues(false, true, false) }
+
+            whenever(api.sendParentOrder(any())).thenReturn(Observable.just(ParentOrderAcceptance("next")))
+            assertTrue(second.submit(secondConfirmation) { assertEquals("next", it.getOrThrow()) })
+            scheduler.triggerActions()
+            verify(api, times(2)).sendParentOrder(any())
+        } finally {
+            sessions.forEach(StopOrderService::dispose)
+        }
     }
 
     @Test

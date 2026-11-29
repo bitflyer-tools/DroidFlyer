@@ -55,11 +55,16 @@ internal class StopOrderService(
     private var channelGapOpen = false
     private var channelGapCount = 0
     private val refreshRequest = SerialDisposable().apply { addTo(requests) }
+    private val submissionState = SerialDisposable().apply { addTo(requests) }
     private val fallbackRefresh = SerialDisposable().apply { addTo(requests) }
     private val refreshReads = StopOrderFallbackReads(io)
     private val waitingOrUnknown = setOf(StopOrderStatus.WAITING, StopOrderStatus.UNKNOWN)
     private val events = LinkedHashMap<String, ParentOrderEvent>()
     private val childTerminations = LinkedHashMap<String, ChildOrderEvent>()
+
+    init {
+        observeSubmissionState(account)
+    }
 
     fun switchAccount(client: APIClientV1?, guard: StopSubmissionGuard = StopSubmissionGuard.inMemory()) {
         val previous = account
@@ -75,7 +80,7 @@ internal class StopOrderService(
         channelGapCount = 0
         events.clear()
         childTerminations.clear()
-        reconcilingSubmission.value = guard.pending() != null
+        observeSubmissionState(account)
         orders.value = emptyList()
         loadFailed.value = false
         if (enabled) refresh(recoverTriggers = true)
@@ -284,8 +289,21 @@ internal class StopOrderService(
 
     private fun finishSubmissionOperation() {
         if (requests.isDisposed) return
-        reconcilingSubmission.value = account.guard.pending() != null
+        updateSubmissionState(account.guard.pending() != null)
         submitting.value = false
+    }
+
+    private fun observeSubmissionState(current: Account) {
+        updateSubmissionState(current.guard.pending() != null)
+        submissionState.set(
+            current.guard.hasPendingSubmission.distinctUntilChanged().observeOn(main).subscribeNext { pending ->
+                if (current === account) updateSubmissionState(pending)
+            }
+        )
+    }
+
+    private fun updateSubmissionState(pending: Boolean) {
+        if (reconcilingSubmission.value != pending) reconcilingSubmission.value = pending
     }
 
     private fun requestRealtimeRefresh(update: Refresh) {

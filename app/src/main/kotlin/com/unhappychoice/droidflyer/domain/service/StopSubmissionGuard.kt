@@ -1,6 +1,11 @@
 package com.unhappychoice.droidflyer.domain.service
 
+import io.reactivex.rxjava3.core.Observable
+import io.reactivex.rxjava3.subjects.BehaviorSubject
+
 internal interface StopSubmissionGuard {
+    val hasPendingSubmission: Observable<Boolean>
+
     fun pending(): String?
     fun reserve(id: String): Boolean
     fun release(id: String): Boolean
@@ -8,6 +13,9 @@ internal interface StopSubmissionGuard {
     companion object {
         fun inMemory(): StopSubmissionGuard = object : StopSubmissionGuard {
             @Volatile private var pending: String? = null
+            private val changes = BehaviorSubject.createDefault(false).toSerialized()
+
+            override val hasPendingSubmission = changes.hide()
 
             override fun pending() = pending
 
@@ -15,6 +23,7 @@ internal interface StopSubmissionGuard {
             override fun reserve(id: String): Boolean {
                 if (pending != null) return false
                 pending = id
+                changes.onNext(true)
                 return true
             }
 
@@ -22,6 +31,7 @@ internal interface StopSubmissionGuard {
             override fun release(id: String): Boolean {
                 if (pending != id) return false
                 pending = null
+                changes.onNext(false)
                 return true
             }
         }
