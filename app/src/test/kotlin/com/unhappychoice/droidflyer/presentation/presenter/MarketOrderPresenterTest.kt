@@ -26,6 +26,7 @@ import org.mockito.Mockito
 import org.mockito.kotlin.any
 import retrofit2.HttpException
 import retrofit2.Response
+import java.io.IOException
 
 class MarketOrderPresenterTest {
     private val scheduler = TestScheduler()
@@ -170,6 +171,18 @@ class MarketOrderPresenterTest {
         assertSubmissionFailure(
             "BUY",
             error = JsonParseException("Invalid acceptance ID"),
+            message = R.string.order_acceptance_uncertain,
+            submit = presenter::buy
+        )
+    }
+
+    @Test
+    fun marketOrderConnectionFailurePromptsOrderCheckAndRestoresControls() {
+        presenter.amount.value = 0.5
+
+        assertSubmissionFailure(
+            "BUY",
+            error = IOException("Connection failed before sending the request"),
             message = R.string.order_acceptance_uncertain,
             submit = presenter::buy
         )
