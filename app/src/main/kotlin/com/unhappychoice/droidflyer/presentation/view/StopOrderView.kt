@@ -19,6 +19,7 @@ import com.unhappychoice.droidflyer.domain.service.StopOrderService
 import com.unhappychoice.droidflyer.extension.subscribeNext
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.http.request.StopOrderRequest
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.http.request.StopSide
+import com.unhappychoice.droidflyer.presentation.presenter.StopOrderPresenter
 import com.unhappychoice.droidflyer.presentation.style.DefaultStyle
 import com.unhappychoice.droidflyer.presentation.view.core.BaseView
 import com.unhappychoice.droidflyer.presentation.view.core.showTradingConfirmation
@@ -27,6 +28,7 @@ import io.reactivex.rxjava3.kotlin.addTo
 import org.kodein.di.instance
 
 class StopOrderView(context: Context) : BaseView(context, null) {
+    private val presenter: StopOrderPresenter by instance()
     private val status: CurrentStatusService by instance()
     private val stops get() = status.privateState.stopOrders
     private val quantity = EditText(context).apply {
@@ -146,15 +148,11 @@ class StopOrderView(context: Context) : BaseView(context, null) {
     private fun submit(confirmation: StopOrderService.Confirmation) {
         orderSizeError(confirmation.order)?.let { return showMessage(it) }
         val started = stops.submit(confirmation) { result ->
-            result.onSuccess {
+            presenter.showSubmissionResult(result)
+            if (result.isSuccess && isAttachedToWindow) {
                 quantity.text.clear()
                 price.text.clear()
                 sides.clearCheck()
-                showMessage(context.getString(R.string.stop_accepted, it))
-            }.onFailure {
-                if (it is StopOrderService.SubmissionRejected) {
-                    showMessage(context.getString(R.string.stop_submit_rejected))
-                }
             }
         }
         if (!started) {
