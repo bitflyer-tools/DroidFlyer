@@ -64,6 +64,16 @@ class ClosePositionServiceTest {
     }
 
     @Test
+    fun `closes the remainder after a partial fill within the order size limit`() {
+        positions.addAll(listOf(8.0, 3.0, 0.0))
+        orderUpdates.addAll(listOf("CANCELED" to 5.0, "COMPLETED" to 3.0))
+
+        service.close(8.0).test().assertResult(Unit)
+
+        assertOrders("SELL", 8.0, 3.0)
+    }
+
+    @Test
     fun `reduces the first order when the capped order would leave less than the minimum`() {
         positions.addAll(listOf(10.0005, 0.001, 0.0))
         orderUpdates.addAll(listOf("COMPLETED" to 9.9995, "COMPLETED" to 0.001))
