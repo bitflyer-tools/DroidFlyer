@@ -1528,7 +1528,7 @@ class StopOrderServiceTest {
         executedSize = 0.003
         childOrders = marketChild(0.01, "CANCELED")
         service.onChildEvents(listOf(childExecution()))
-        service.refresh()
+        service.setActiveOrdersVisible(true)
         serviceScheduler.advanceTimeBy(32, SECONDS)
         assertEquals(StopOrderStatus.EXECUTED, service.orders.value.single().status)
 
