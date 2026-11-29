@@ -1,3 +1,4 @@
+require "open3"
 require "yaml"
 
 config = YAML.safe_load_file(File.expand_path("../../.circleci/config.yml", __dir__), aliases: true)
@@ -37,6 +38,18 @@ restored_keys = restore_steps.map { |step| step.fetch("restore_cache").fetch("ke
 dependency_key = saves_by_path.fetch(["~/.gradle"])
 dependency_inputs = %w[gradle/wrapper/gradle-wrapper.properties settings.gradle build.gradle app/build.gradle app/gradle.lockfile]
 repo_root = File.expand_path("../..", __dir__)
+release_version_step = build_steps.fetch(1).fetch("run")
+release_version_command = release_version_step.fetch("command")
+version_name = File.read(File.join(repo_root, "app/build.gradle"))[/^\s*versionName\s+["']([^"']+)["']/, 1]
+abort "Expected an app versionName" unless version_name
+
+mismatched_tag = version_name == "0.0.0" ? "v1.0.0" : "v0.0.0"
+{"" => true, "v#{version_name}" => true, mismatched_tag => false}.each do |tag, expected_success|
+  output, status = Open3.capture2e({"CIRCLE_TAG" => tag}, "sh", "-ec", release_version_command, chdir: repo_root)
+  abort "Unexpected release version check result for #{tag.inspect}: #{output}" unless
+    status.success? == expected_success && (expected_success || output.include?("does not match versionName"))
+end
+
 cache_inputs = dependency_key.scan(/\{\{ checksum "([^"]+)" \}\}/).flatten
 abort "Expected the Gradle dependency cache key to include each dependency input" unless
   cache_inputs == dependency_inputs && cache_inputs.all? { |path| File.file?(File.join(repo_root, path)) }
