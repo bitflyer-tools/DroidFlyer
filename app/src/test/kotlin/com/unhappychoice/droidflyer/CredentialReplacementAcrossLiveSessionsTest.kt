@@ -5,6 +5,7 @@ import com.google.gson.FieldNamingPolicy
 import com.google.gson.GsonBuilder
 import com.unhappychoice.droidflyer.di.loadTradingAccount
 import com.unhappychoice.droidflyer.domain.service.CurrentStatusService
+import com.unhappychoice.droidflyer.domain.service.StopSubmissionState
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.RealtimeClient
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.http.APIClient
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.http.request.SendChildOrderRequest
@@ -88,11 +89,12 @@ class CredentialReplacementAcrossLiveSessionsTest {
         val oldGuard = stopSubmissions.forApiKey("account-a-key")
         val replacementGuard = stopSubmissions.forApiKey("account-b-key")
         assertTrue(replacementGuard.reserve("pending-on-b"))
+        replacementGuard.finish("pending-on-b")
         val instance1 = ActivitySession().also(sessions::add)
         val instance2 = ActivitySession().also(sessions::add)
         runSchedulers()
-        assertFalse(instance1.status.privateState.stopOrders.reconcilingSubmission.value)
-        assertFalse(instance2.status.privateState.stopOrders.reconcilingSubmission.value)
+        assertEquals(StopSubmissionState.IDLE, instance1.status.privateState.stopOrders.submissionState.value)
+        assertEquals(StopSubmissionState.IDLE, instance2.status.privateState.stopOrders.submissionState.value)
         assertTrue(oldGuard.reserve("pending-on-a"))
         val order = SendChildOrderRequest(childOrderType = "LIMIT", side = "BUY", price = 100L, size = 0.01)
 
@@ -167,7 +169,7 @@ class CredentialReplacementAcrossLiveSessionsTest {
         val stopServices = sessions.map { it.status.privateState.stopOrders }
         stopServices.forEach { stopOrders ->
             assertTrue(stopOrders.orderEventsReady)
-            assertTrue(stopOrders.reconcilingSubmission.value)
+            assertEquals(StopSubmissionState.RECOVERY_REQUIRED, stopOrders.submissionState.value)
         }
         val recover = checkNotNull(stopServices.first().confirmSubmissionRecovery())
         assertTrue(recover())

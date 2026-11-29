@@ -19,7 +19,6 @@ import io.reactivex.rxjava3.kotlin.addTo
 import io.reactivex.rxjava3.subjects.CompletableSubject
 import retrofit2.HttpException
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 internal class StopOrderService(
@@ -33,8 +32,7 @@ internal class StopOrderService(
 
     val orders = Variable<List<StopOrder>>(emptyList())
     val loadFailed = Variable(false)
-    val submitting = Variable(false)
-    val reconcilingSubmission = Variable(guard.pending() != null)
+    val submissionState = Variable(StopSubmissionState.IDLE)
     val cancelling = Variable<Set<String>>(emptySet())
 
     val maximumOrderSize: Double get() = accountMaximumOrderSize.value
@@ -52,7 +50,7 @@ internal class StopOrderService(
     private var channelGapOpen = false
     private var channelGapCount = 0
     private val refreshRequest = SerialDisposable().apply { addTo(requests) }
-    private val submissionState = SerialDisposable().apply { addTo(requests) }
+    private val submissionStateObserver = SerialDisposable().apply { addTo(requests) }
     private val fallbackRefresh = SerialDisposable().apply { addTo(requests) }
     private val refreshReads = StopOrderFallbackReads(io)
     private val waitingOrUnknown = setOf(StopOrderStatus.WAITING, StopOrderStatus.UNKNOWN)
@@ -96,27 +94,20 @@ internal class StopOrderService(
 
     fun confirmSubmissionRecovery(): (() -> Boolean)? {
         val current = account
-        val pending = current.guard.pending() ?: return null
+        val pending = current.guard.pendingRecovery() ?: return null
         return {
-            current === account && pending !in activeSubmissions && !requests.isDisposed &&
-                current.guard.release(pending)
+            current === account && !requests.isDisposed && current.guard.recover(pending)
         }
     }
 
     fun submit(confirmation: Confirmation, result: (Result<String>) -> Unit): Boolean {
         val current = account
-        if (confirmation.account !== current || !orderEventsReady || submitting.value ||
-            reconcilingSubmission.value || requests.isDisposed ||
+        if (confirmation.account !== current || !orderEventsReady || requests.isDisposed ||
             !CryptoCfdOrderSize.isValid(confirmation.order.size, maximumOrderSize)
         ) return false
         val client = current.client ?: return false
         val id = UUID.randomUUID().toString()
-        activeSubmissions.add(id)
-        if (!current.guard.reserve(id)) {
-            activeSubmissions.remove(id)
-            return false
-        }
-        submitting.value = true
+        if (!current.guard.reserve(id)) return false
         Observable.defer { client.sendParentOrder(SendParentOrderRequest(confirmation.order)) }
             .map { response -> requireNotNull(response.parentOrderAcceptanceId?.takeIf(String::isNotBlank)) }
             .map { Result.success(it) }
@@ -129,12 +120,9 @@ internal class StopOrderService(
             }
             .subscribeOn(io).observeOn(main)
             .takeUntil(current.ended.toObservable<Unit>())
-            .doFinally {
-                activeSubmissions.remove(id)
-                submitting.value = false
-            }
+            .doFinally { current.guard.finish(id) }
             .subscribeNext { outcome ->
-                if (outcome.isSuccess || outcome.exceptionOrNull() is SubmissionRejected) current.guard.release(id)
+                current.guard.finish(id, definitive = outcome.isSuccess || outcome.exceptionOrNull() is SubmissionRejected)
                 result(outcome)
                 if (current === account) requestRefresh(Refresh.REGULAR, requiresNewScan = true)
             }
@@ -269,8 +257,8 @@ internal class StopOrderService(
         requestRefresh(if (recoverTriggers) Refresh.RECOVERY else Refresh.REGULAR)
 
     private fun observeSubmissionState(current: Account) {
-        submissionState.set(current.guard.hasPendingSubmission.distinctUntilChanged().subscribeNext { pending ->
-            if (current === account) reconcilingSubmission.value = pending
+        submissionStateObserver.set(current.guard.states.subscribeNext { state ->
+            if (current === account) submissionState.value = state
         })
     }
 
@@ -658,6 +646,5 @@ internal class StopOrderService(
 
     private companion object {
         val terminalOrderStates = setOf("COMPLETED", "CANCELED", "EXPIRED", "REJECTED")
-        val activeSubmissions = ConcurrentHashMap.newKeySet<String>()
     }
 }

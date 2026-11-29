@@ -130,8 +130,7 @@ class StopOrderServiceTest {
         serviceScheduler.triggerActions()
 
         assertTrue(results.single().exceptionOrNull() is StopOrderService.SubmissionRejected)
-        assertFalse(service.submitting.value)
-        assertFalse(service.reconcilingSubmission.value)
+        assertEquals(StopSubmissionState.IDLE, service.submissionState.value)
         assertEquals(1, requests.count { it.method == "POST" })
 
         submissionStatus = 200
@@ -154,7 +153,7 @@ class StopOrderServiceTest {
         serviceScheduler.advanceTimeBy(32, SECONDS)
 
         assertTrue(results.single().isFailure)
-        assertTrue(service.reconcilingSubmission.value)
+        assertEquals(StopSubmissionState.RECOVERY_REQUIRED, service.submissionState.value)
         assertEquals(100L, service.orders.value.single().parent.id)
         assertFalse(service.submit(confirmation) { fail("Submitted while reconciling") })
         val confirmRecovery = requireNotNull(service.confirmSubmissionRecovery())
@@ -169,13 +168,13 @@ class StopOrderServiceTest {
         assertEquals(0.01, matchingOrder.parent.size, 0.0)
         assertEquals(5000000L, matchingOrder.triggerPrice)
         assertTrue(matchingOrder.triggerVerified)
-        assertTrue(service.reconcilingSubmission.value)
+        assertEquals(StopSubmissionState.RECOVERY_REQUIRED, service.submissionState.value)
         assertFalse(service.submit(confirmation) { fail("Submitted after seeing a matching order") })
         assertEquals(1, requests.count { it.method == "POST" })
 
         assertTrue(confirmRecovery())
         assertFalse(confirmRecovery())
-        assertFalse(service.reconcilingSubmission.value)
+        assertEquals(StopSubmissionState.IDLE, service.submissionState.value)
 
         loseSubmissionResponse = false
         assertTrue(service.submit(service.confirmation(stopRequest())) { results += it })
@@ -192,12 +191,12 @@ class StopOrderServiceTest {
         assertTrue(service.submit(service.confirmation(stopRequest())) { results += it })
         serviceScheduler.advanceTimeBy(90, SECONDS)
         assertTrue(results.single().isFailure)
-        assertTrue(service.reconcilingSubmission.value)
+        assertEquals(StopSubmissionState.RECOVERY_REQUIRED, service.submissionState.value)
 
         val confirmRecovery = requireNotNull(service.confirmSubmissionRecovery())
         assertFalse(service.submit(service.confirmation(stopRequest())) { fail("Submitted before recovery was confirmed") })
         assertTrue(confirmRecovery())
-        assertFalse(service.reconcilingSubmission.value)
+        assertEquals(StopSubmissionState.IDLE, service.submissionState.value)
         assertEquals(1, requests.count { it.method == "POST" })
 
         loseSubmissionResponse = false
@@ -221,7 +220,7 @@ class StopOrderServiceTest {
         serviceScheduler.triggerActions()
 
         assertFalse(confirmRecovery())
-        assertTrue(service.reconcilingSubmission.value)
+        assertEquals(StopSubmissionState.RECOVERY_REQUIRED, service.submissionState.value)
     }
 
     @Test
