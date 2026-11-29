@@ -13,6 +13,9 @@ import com.unhappychoice.droidflyer.infrastructure.bitflyer.RealtimeClient
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.http.APIClientV1
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.model.ChildOrder
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.model.ChildOrderEvent
+import com.unhappychoice.droidflyer.infrastructure.notification.PRICE_ALERT_CHANNEL_ID
+import com.unhappychoice.droidflyer.infrastructure.notification.PRICE_ALERT_SERVICE_NOTIFICATION_ID
+import com.unhappychoice.droidflyer.infrastructure.notification.priceAlertServiceNotification
 import com.unhappychoice.droidflyer.infrastructure.preference.APICredentials
 import com.unhappychoice.droidflyer.infrastructure.preference.testAPITokenPreference
 import com.unhappychoice.droidflyer.presentation.executionMessage
@@ -157,15 +160,19 @@ class OrderFillNotificationServiceTest {
         val controller = Robolectric.buildService(OrderFillNotificationService::class.java).create()
         try {
             val service = controller.get()
-            val notifications = shadowOf(service.getSystemService(NotificationManager::class.java))
+            val manager = service.getSystemService(NotificationManager::class.java)
+            manager.notify(PRICE_ALERT_SERVICE_NOTIFICATION_ID, service.priceAlertServiceNotification())
+            val notifications = shadowOf(manager)
             fun assertStatus(ready: Boolean, titleId: Int) {
                 time.triggerActions()
                 assertTrue(application.orderFillNotifications.running.value)
                 assertEquals(ready, application.orderFillNotifications.subscriptionsReady.value)
                 assertEquals(
-                    service.getString(titleId),
-                    notifications.allNotifications.single().extras.getCharSequence(Notification.EXTRA_TITLE)
+                    PRICE_ALERT_CHANNEL_ID,
+                    notifications.getNotification(PRICE_ALERT_SERVICE_NOTIFICATION_ID)?.channelId
                 )
+                val monitoring = notifications.allNotifications.single { it.channelId != PRICE_ALERT_CHANNEL_ID }
+                assertEquals(service.getString(titleId), monitoring.extras.getCharSequence(Notification.EXTRA_TITLE))
             }
 
             service.onStartCommand(startIntent(), 0, 1)
@@ -254,7 +261,7 @@ class OrderFillNotificationServiceTest {
             time.triggerActions()
             assertFalse(socket.connected())
             val manager = service.getSystemService(NotificationManager::class.java)
-            assertNotNull(shadowOf(manager).getNotification(1))
+            assertNotNull(shadowOf(manager).getNotification(shadowOf(service).lastForegroundNotificationId))
 
             val previousAccount = accountSockets.last()
             previousAccount.authenticate()

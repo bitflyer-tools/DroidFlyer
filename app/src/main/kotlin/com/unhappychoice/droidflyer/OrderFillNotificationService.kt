@@ -242,7 +242,7 @@ class OrderFillNotificationService : Service() {
         private const val CONNECTION_TIMEOUT_SECONDS = 30L
         private const val FILL_CHANNEL_ID = "order_fills"
         private const val SERVICE_CHANNEL_ID = "order_fill_service"
-        private const val SERVICE_NOTIFICATION_ID = 1
+        private const val SERVICE_NOTIFICATION_ID = 2
         private val nextFillNotificationId = AtomicInteger(SERVICE_NOTIFICATION_ID)
 
         /** Overridable by tests so they can supply a [RealtimeSession] backed by a fake socket. */
