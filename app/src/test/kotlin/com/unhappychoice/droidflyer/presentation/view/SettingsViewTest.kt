@@ -55,6 +55,10 @@ import org.robolectric.util.ReflectionHelpers
 class SettingsViewTest {
     @Before
     fun setSchedulers() {
+        // The Material queue can retain callbacks from activities closed by earlier tests.
+        ReflectionHelpers.setStaticField(
+            Class.forName("com.google.android.material.snackbar.SnackbarManager"), "snackbarManager", null
+        )
         RxJavaPlugins.setIoSchedulerHandler { Schedulers.trampoline() }
         RxAndroidPlugins.setMainThreadSchedulerHandler { Schedulers.trampoline() }
     }
@@ -130,10 +134,6 @@ class SettingsViewTest {
 
     @Test
     fun applyingValidatedCredentialsShowsSavedConfirmation() {
-        // The Material queue can retain callbacks from activities closed by earlier tests.
-        ReflectionHelpers.setStaticField(
-            Class.forName("com.google.android.material.snackbar.SnackbarManager"), "snackbarManager", null
-        )
         Robolectric.buildActivity(SettingsHost::class.java).setup().use { controller ->
             val host = controller.get()
             host.setTheme(R.style.AppTheme)
@@ -152,6 +152,42 @@ class SettingsViewTest {
             assertEquals("new-secret", saved.secret)
             val message = host.findViewById<TextView>(com.google.android.material.R.id.snackbar_text)
             assertEquals(host.getString(R.string.api_key_saved), message?.text?.toString())
+        }
+    }
+
+    @Test
+    fun revalidatingSavedCredentialsShowsSavedConfirmation() {
+        Robolectric.buildActivity(SettingsHost::class.java).setup().use { controller ->
+            val host = controller.get()
+            host.setTheme(R.style.AppTheme)
+            val settings = host.openSettings()
+
+            assertTrue(settings.saveButton.performClick())
+            shadowOf(Looper.getMainLooper()).idle()
+
+            assertEquals(1, host.applyRequests)
+            val message = host.findViewById<TextView>(com.google.android.material.R.id.snackbar_text)
+            assertEquals(host.getString(R.string.api_key_saved), message?.text?.toString())
+        }
+    }
+
+    @Test
+    fun unlinkInAnotherSettingsPresenterDuringValidationSuppressesSavedConfirmation() {
+        Robolectric.buildActivity(SettingsHost::class.java).setup().use { controller ->
+            val host = controller.get()
+            host.setTheme(R.style.AppTheme)
+            val settings = host.openSettings()
+            val otherPresenter = host.createPresenter()
+            host.beforeValidationResponse = { assertTrue(otherPresenter.unlink()) }
+            settings.apiTokenTextView.setText("new-key")
+            settings.apiSecretTextView.setText("new-secret")
+
+            assertTrue(settings.saveButton.performClick())
+            shadowOf(Looper.getMainLooper()).idle()
+
+            assertEquals(1, host.applyRequests)
+            assertTrue(host.getSharedPreferences("api_token", Activity.MODE_PRIVATE).all.isEmpty())
+            assertNull(host.findViewById<TextView>(com.google.android.material.R.id.snackbar_text))
         }
     }
 
@@ -405,12 +441,22 @@ class SettingsViewTest {
                 .withService(BundleServiceRunner.SERVICE_NAME, BundleServiceRunner())
                 .build("settings_test")
         }
-        private val di by lazy {
-            val preference = testAPITokenPreference(this).apply {
+        var beforeValidationResponse: () -> Unit = {}
+
+        private val preference by lazy {
+            testAPITokenPreference(this).apply {
                 save(APICredentials("stored-key", "stored-secret"))
             }
+        }
+        private val di by lazy {
+            val presenter = createPresenter()
+            DI { bindInstance { presenter } }
+        }
+
+        fun createPresenter(): SettingsPresenter {
             val transport = OkHttpClient.Builder().addInterceptor { chain ->
                 applyRequests++
+                beforeValidationResponse()
                 Response.Builder()
                     .request(chain.request())
                     .protocol(Protocol.HTTP_1_1)
@@ -419,12 +465,11 @@ class SettingsViewTest {
                     .body("[]".toResponseBody())
                     .build()
             }.build()
-            val presenter = SettingsPresenter(
+            return SettingsPresenter(
                 APIClient(Gson(), preference, transport),
                 preference,
                 accountPreference = CryptoCfdAccountPreference(this)
             )
-            DI { bindInstance { presenter } }
         }
 
         override fun getSystemService(name: String): Any? =
