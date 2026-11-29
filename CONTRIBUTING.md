@@ -27,7 +27,15 @@ Push your branch to your fork and open a pull request against `bitflyer-tools/Dr
 ## Publish to Google Play
 
 Create a release tag that matches `versionName` in `app/build.gradle`, with a `v` prefix (for example, `v1.2.3`). CircleCI checks the version before building a tagged release and holds deployment at `approve-play-release` after tests pass.
-Before approving a release that includes background price alerts, verify in Play Console under
-**App content** that the `specialUse` foreground service declaration for price alerts is complete.
-Leave the job on hold until this is confirmed. See the
+At `approve-play-release`, verify the applicable foreground service declarations in Play Console
+under **App content** before allowing deployment:
+
+- For background price alerts, verify that the `specialUse` declaration is complete.
+- For background order monitoring, verify that the `dataSync` declaration records the use case,
+  describes how DroidFlyer monitors order events to deliver background notifications, and explains
+  the impact on users if monitoring is delayed or interrupted. Verify that the declaration links
+  to a working demo video showing a user tapping **Start order monitoring** in **Setting**, moving
+  DroidFlyer to the background, and receiving an order-fill notification.
+
+Leave the job on hold until all applicable checks are complete. See the
 [Google Play foreground service requirements](https://support.google.com/googleplay/android-developer/answer/13392821?hl=en).
