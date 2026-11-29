@@ -112,12 +112,11 @@ least one Crypto CFD order is active. Verify your network connection and check t
 API key can [read orders and receive order events](usage.md#private-rest-api-permissions).
 DroidFlyer stops monitoring after two consecutive checks find no active orders or
 when order checks report a permission error or repeatedly fail for reasons other
-than network errors and timeouts. If the initial realtime connection
-cannot be established within 30 seconds, DroidFlyer stops monitoring and posts a
-notification. Once connected, DroidFlyer waits for the realtime connection to
-recover after an interruption and retries order checks that time out or fail
-with a network error. Android can pause network access while the device is idle
-with the screen off. Events sent while disconnected may be missed.
+than network errors and timeouts. If the realtime subscriptions are not ready
+within 30 seconds of starting monitoring or losing the connection, DroidFlyer stops
+monitoring and posts a notification. While connected, DroidFlyer retries order checks
+that time out or fail with a network error. Android can pause network access while
+the device is idle with the screen off. Events sent while disconnected may be missed.
 If you get a warning that DroidFlyer cannot check for active parent orders, enable
 `GET /v1/me/getparentorders` on your API key. Without this permission, DroidFlyer stops monitoring
 after two consecutive checks find no active child orders.

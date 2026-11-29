@@ -105,7 +105,6 @@ class OrderFillNotificationService : Service() {
             }
         }
 
-        var hasConnected = false
         orderChecks = realtime.privateChannelAvailability
             .startWithItem(PrivateEvent(false) { true })
             .observeOn(androidMainThreadScheduler())
@@ -113,22 +112,23 @@ class OrderFillNotificationService : Service() {
             .distinctUntilChanged { it.value }
             .doOnNext { updateMonitoringStatus(app, it.value) }
             .switchMap { availability ->
-                when {
-                    availability.value -> {
-                        hasConnected = true
-                        checkUntilIdle(app, availability)
-                    }
-                    hasConnected -> Observable.interval(ORDER_CHECK_SECONDS, TimeUnit.SECONDS, androidMainThreadScheduler())
-                        .map { !notificationsAllowed(this) }
-                    else -> Observable.timer(CONNECTION_TIMEOUT_SECONDS, TimeUnit.SECONDS, androidMainThreadScheduler())
-                        .doOnNext { notifyOutcome(getString(R.string.order_fill_monitoring_connection_timeout)) }
-                        .map { true }
-                }
+                if (availability.value) checkUntilIdle(app, availability)
+                else waitForConnection()
             }
             .filter { it }
             .take(1)
             .subscribe({ stopWatching(latestStartId) }, { stopWatching(latestStartId) })
         realtime.watchSavedAccount()
+    }
+
+    private fun waitForConnection(): Observable<Boolean> {
+        val scheduler = androidMainThreadScheduler()
+        val timeout = Observable.timer(CONNECTION_TIMEOUT_SECONDS, TimeUnit.SECONDS, scheduler)
+            .doOnNext { notifyOutcome(getString(R.string.order_fill_monitoring_connection_timeout)) }
+            .map { true }
+        return Observable.interval(ORDER_CHECK_SECONDS, TimeUnit.SECONDS, scheduler)
+            .map { !notificationsAllowed(this) }
+            .mergeWith(timeout)
     }
 
     private fun checkUntilIdle(app: DroidFlyerApplication, availability: PrivateEvent<Boolean>): Observable<Boolean> =

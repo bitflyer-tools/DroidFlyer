@@ -205,7 +205,18 @@ class OrderFillNotificationServiceTest {
     }
 
     @Test
-    fun resumesOrderChecksAndFillNotificationsAfterProlongedDisconnection() {
+    fun notifiesWhenReconnectionTimesOut() {
+        assertConnectionTimeout { account ->
+            account.authenticate()
+            time.triggerActions()
+            time.advanceTimeBy(10, TimeUnit.SECONDS)
+            account.loseConnection()
+            time.triggerActions()
+        }
+    }
+
+    @Test
+    fun resumesOrderChecksAndFillNotificationsBeforeReconnectionTimesOut() {
         val application = RuntimeEnvironment.getApplication() as DroidFlyerApplication
         val preference = testAPITokenPreference(application)
         preference.save(APICredentials("key", "secret"))
@@ -230,7 +241,7 @@ class OrderFillNotificationServiceTest {
             assertEquals(1, checks)
 
             account.loseConnection()
-            time.advanceTimeBy(5, TimeUnit.MINUTES)
+            time.advanceTimeBy(29, TimeUnit.SECONDS)
             assertFalse(shadowOf(service).isStoppedBySelf)
             assertFalse(application.orderFillNotifications.subscriptionsReady.value)
             assertEquals(1, checks)
@@ -240,6 +251,8 @@ class OrderFillNotificationServiceTest {
             time.triggerActions()
             assertTrue(application.orderFillNotifications.subscriptionsReady.value)
             assertEquals(2, checks)
+            time.advanceTimeBy(1, TimeUnit.SECONDS)
+            assertFalse(shadowOf(service).isStoppedBySelf)
 
             account.receiveEvent("EXECUTION")
             time.triggerActions()
