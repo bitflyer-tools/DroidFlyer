@@ -46,6 +46,25 @@ class AlertsViewTest {
     }
 
     @Test
+    fun zeroShowsAValidationErrorInBothDirectionsWithoutAddingAnAlert() {
+        val alerts = open()
+        listOf(R.id.alertDirectionAbove, R.id.alertDirectionBelow).forEach { direction ->
+            alerts.alertDirectionGroup.check(direction)
+            alerts.alertPriceTextView.setText("0")
+            alerts.addAlertButton.performClick()
+
+            assertEquals(
+                alerts.root.context.getString(R.string.alert_invalid_price),
+                alerts.alertPriceTextView.error?.toString()
+            )
+            assertEquals("0", alerts.alertPriceTextView.text.toString())
+            assertEquals(0, alerts.alertList.adapter?.itemCount)
+        }
+        assertEquals(0, monitoringStarts)
+        assertTrue(preference.read().isEmpty())
+    }
+
+    @Test
     fun blankInputIsIgnored() {
         val alerts = open()
 
@@ -83,6 +102,10 @@ class AlertsViewTest {
             binding.alertPriceTextView.setText((it + 1).toString())
             binding.addAlertButton.performClick()
         }
+
+        binding.alertPriceTextView.setText("0")
+        binding.addAlertButton.performClick()
+        assertEquals(host.getString(R.string.alert_invalid_price), binding.alertPriceTextView.error?.toString())
 
         binding.alertPriceTextView.setText("999")
         binding.addAlertButton.performClick()
