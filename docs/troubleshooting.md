@@ -30,9 +30,10 @@ the amount is between the minimum and maximum order size. The minimum Crypto CFD
 is enabled under **Setting**.
 
 **I got "Order acceptance could not be confirmed. Check your orders before submitting again."**
-DroidFlyer submitted the order but could not confirm bitFlyer accepted it, for example because the
-confirmation request timed out. Check **Order** → **Orders** → **Active** and your fills before
-submitting again, to avoid placing the same order twice.
+The outcome of your market or limit order submission is unknown. For example, a connection
+failure during submission may prevent the request from reaching bitFlyer or prevent DroidFlyer
+from reading the response after bitFlyer accepts the order. Check **Order** → **Orders** → **Active**
+and your fills before submitting again to avoid placing the same order twice.
 
 **I got "Could not submit market order" or "Could not submit limit order."**
 bitFlyer rejected the order submission itself (for example insufficient balance or an invalid

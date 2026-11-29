@@ -130,6 +130,8 @@
     <string name="order_fill_monitoring_check_error">Order monitoring stopped after repeated failures to check active orders.</string>
     <string name="order_fill_monitoring_connection_timeout">Order monitoring stopped because the real-time connection to bitFlyer could not be established or restored in time.</string>
     <string name="order_fill_monitoring_runtime_limit">Order monitoring stopped because Android reached its background time limit. Open Settings in DroidFlyer to start monitoring again.</string>
+    <string name="stale_value">%1$s (stale)</string>
+    <string name="position_unavailable">Position unavailable</string>
 
     <string name="price_alerts">Price Alerts</string>
     <string name="alert_target_price_hint">Target price (JPY)</string>
