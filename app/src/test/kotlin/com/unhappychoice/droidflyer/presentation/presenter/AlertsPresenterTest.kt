@@ -71,12 +71,12 @@ class AlertsPresenterTest {
         val first = requireNotNull(serviceStore.add(100, PriceAlertDirection.ABOVE))
         val second = requireNotNull(serviceStore.add(50, PriceAlertDirection.BELOW))
         val visibleAlerts = presenter.alerts.test()
-        val serviceChanges = serviceStore.alertsChanged.test()
+        val serviceChanges = serviceStore.alerts.test()
 
         serviceStore.remove(first.id)
         presenter.removeAlert(second.id)
 
         visibleAlerts.assertValues(listOf(first, second), listOf(second), emptyList())
-        serviceChanges.assertValues(listOf(second), emptyList())
+        serviceChanges.assertValues(listOf(first, second), listOf(second), emptyList())
     }
 }
