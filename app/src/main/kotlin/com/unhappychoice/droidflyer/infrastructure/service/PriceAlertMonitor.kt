@@ -33,7 +33,7 @@ internal class PriceAlertMonitor(
     fun dispose() = bag.dispose()
 
     private fun evaluatePrice(price: Double) {
-        triggeredAlerts(previousPrice, price, preference.read()).forEach { alert ->
+        triggeredAlerts(previousPrice, price, preference.snapshot).forEach { alert ->
             if (postNotification(alert)) preference.remove(alert.id)
         }
         previousPrice = price
