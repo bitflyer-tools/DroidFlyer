@@ -118,7 +118,7 @@ internal class StopOrderService(
         }
         submitting.value = true
         Observable.defer { client.sendParentOrder(SendParentOrderRequest(confirmation.order)) }
-            .map { response -> requireNotNull(response.parentOrderAcceptanceId?.takeIf(String::isNotBlank)) }
+            .map { response -> response.parentOrderAcceptanceId }
             .map { Result.success(it) }
             .onErrorReturn { error ->
                 if (error is HttpException && error.code() in 400..499 && error.code() != 408) {
