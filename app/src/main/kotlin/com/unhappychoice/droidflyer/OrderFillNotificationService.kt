@@ -28,9 +28,9 @@ import org.kodein.di.direct
 import org.kodein.di.instance
 import retrofit2.HttpException
 import java.io.IOException
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
-import java.util.concurrent.atomic.AtomicInteger
 
 /** Watches for order outcomes while the account has open Crypto CFD orders. */
 class OrderFillNotificationService : Service() {
@@ -197,7 +197,8 @@ class OrderFillNotificationService : Service() {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .build()
-        NotificationManagerCompat.from(this).notify(nextFillNotificationId.incrementAndGet(), notification)
+        val tag = "order-outcome-${UUID.randomUUID()}"
+        NotificationManagerCompat.from(this).notify(tag, OUTCOME_NOTIFICATION_ID, notification)
     }
 
     private fun terminationMessage(eventType: String, productCode: String): String? = when (eventType) {
@@ -254,7 +255,7 @@ class OrderFillNotificationService : Service() {
         private const val FILL_CHANNEL_ID = "order_fills"
         private const val SERVICE_CHANNEL_ID = "order_fill_service"
         private const val SERVICE_NOTIFICATION_ID = 2
-        private val nextFillNotificationId = AtomicInteger(SERVICE_NOTIFICATION_ID)
+        private const val OUTCOME_NOTIFICATION_ID = 3
 
         /** Overridable by tests so they can supply a [RealtimeSession] backed by a fake socket. */
         internal var sessionFactory: (DroidFlyerApplication) -> RealtimeSession = ::defaultSession
