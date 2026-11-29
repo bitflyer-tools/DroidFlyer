@@ -48,6 +48,7 @@ internal class StopOrderService(
     private var account = Account(client, guard)
     private val requests = CompositeDisposable()
     private var enabled = false
+    private var activeOrdersVisible = false
     private var activeRefresh: Scan? = null
     private var pendingRefresh: Refresh? = null
     private var recoverOnRefresh = false
@@ -242,6 +243,21 @@ internal class StopOrderService(
 
     fun onChildUpdates() = requestRealtimeRefresh(Refresh.CHILD)
 
+    fun setActiveOrdersVisible(visible: Boolean) {
+        if (activeOrdersVisible == visible) return
+        activeOrdersVisible = visible
+        if (visible) {
+            refresh(recoverTriggers = true)
+        } else {
+            fallbackRefresh.set(null)
+            if (activeRefresh?.fallbackOnly == true) {
+                activeRefresh = null
+                refreshRequest.set(null)
+                finishRefresh()
+            }
+        }
+    }
+
     fun refresh(recoverTriggers: Boolean = false) =
         requestRefresh(if (recoverTriggers) Refresh.RECOVERY else Refresh.REGULAR)
 
@@ -310,21 +326,27 @@ internal class StopOrderService(
         if (enabled && orderEventsReady) requestRefresh(update, requiresNewScan = true)
     }
 
-    private fun requestRefresh(update: Refresh, requiresNewScan: Boolean = false) {
+    private fun requestRefresh(
+        update: Refresh,
+        requiresNewScan: Boolean = false,
+        fromFallback: Boolean = false
+    ) {
         if (requests.isDisposed) return
         enabled = true
         val running = activeRefresh
         if (running == null) {
-            startRefresh(update)
-        } else if (requiresNewScan || update > running.update) {
+            startRefresh(update, fromFallback)
+        } else if (!fromFallback && (requiresNewScan || update > running.update)) {
             pendingRefresh = maxOf(pendingRefresh ?: update, update)
+        } else if (!fromFallback) {
+            running.fallbackOnly = false
         }
     }
 
-    private fun startRefresh(update: Refresh) {
+    private fun startRefresh(update: Refresh, fromFallback: Boolean) {
         val current = account
         val client = current.client ?: return
-        val scan = Scan(update)
+        val scan = Scan(update, fromFallback)
         activeRefresh = scan
         fun isCurrentScan() =
             current === account && activeRefresh === scan && !requests.isDisposed
@@ -430,12 +452,15 @@ internal class StopOrderService(
     }
 
     private fun scheduleFallbackRefresh(retry: Boolean) {
-        if (privateChannelsUnavailable || retry) {
+        if (activeOrdersVisible && (privateChannelsUnavailable || retry)) {
             fallbackRefresh.set(
                 Observable.timer(30, TimeUnit.SECONDS, io)
                     .observeOn(main)
                     .subscribeNext {
-                        if (privateChannelsUnavailable) refresh() else onChildUpdates()
+                        if (activeOrdersVisible) {
+                            val update = if (privateChannelsUnavailable) Refresh.REGULAR else Refresh.CHILD
+                            requestRefresh(update, fromFallback = true)
+                        }
                     }
             )
         }
@@ -561,7 +586,7 @@ internal class StopOrderService(
                 if (eligible) Completable.complete() else Completable.error(IneligibleCancellation())
             }
 
-    private class Scan(val update: Refresh) {
+    private class Scan(val update: Refresh, var fallbackOnly: Boolean) {
         val invalidatedCancellations = mutableSetOf<String>()
     }
 
