@@ -11,11 +11,15 @@ under **Order** → **Limit** before connecting an account.
   in JPY. Select a candle to see its time range and open, high, low, and close
   prices. The oldest candle may be incomplete.
 - **Order** → **Market** submits a buy or sell market order. **Clear all
-  positions** closes your open position with a market order: it reads your
-  open positions, submits the closing order, then reads the child order by
-  its acceptance ID to confirm the order filled. **Limit** shows the live
-  order book and lets you select a price level for a limit order. Use
-  **Grouping** to change how the book combines price levels.
+  positions** reads your open positions and submits a closing market order.
+  The app checks how much each order filled by its acceptance ID, then
+  refreshes your position. A single confirmation can submit additional
+  market orders if a position exceeds the per-order cap or an order fills
+  only partially, provided the remaining position is large enough to place
+  another order. For example, a 12 BTC-CFD long can close with a 10 BTC-CFD
+  sell followed by a 2 BTC-CFD sell if both orders fill in full.
+  **Limit** shows the live order book and lets you select a price level for
+  a limit order. Use **Grouping** to change how the book combines price levels.
 - **Order** → **Stop** places a Crypto CFD stop order: choose Buy or Sell, a
   quantity, and a trigger price, then review and submit. When the trigger
   price is reached, bitFlyer submits a market order; the execution price may
