@@ -27,6 +27,7 @@ internal class PriceAlertPreference(
     }
 
     fun add(targetPrice: Long, direction: PriceAlertDirection): PriceAlert? = synchronized(lock) {
+        if (targetPrice <= 0) return@synchronized null
         val alerts = read()
         if (alerts.size >= MAX_ALERTS) return@synchronized null
         val alert = PriceAlert((alerts.maxOfOrNull { it.id } ?: 0L) + 1, targetPrice, direction)
