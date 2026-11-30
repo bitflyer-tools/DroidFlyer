@@ -61,14 +61,16 @@ class LimitOrderView(context: Context, attr: AttributeSet?) : BaseView(context, 
         // still receives the current page state immediately, like two independent subscriptions would.
         // The connection is tied to bag so the listener is removed on detach instead of leaking.
         val pageSelection = observePageSelection().distinctUntilChanged().replay(1).autoConnect(1) { it.addTo(bag) }
+        presenter.groupingSize.asObservable()
+            .subscribeNext { currentStatusService.limitGroupingSize.value = it }
+            .addTo(bag)
         pageSelection
             .subscribeNext { currentStatusService.limitVisible.value = it }
             .addTo(bag)
 
         observeLimitOrderRows(
             pageSelection,
-            currentStatusService.board.asObservable(),
-            presenter.groupingSize.asObservable(),
+            currentStatusService.boardView.asObservable(),
             currentStatusService.orders.asObservable(),
             androidMainThreadScheduler()
         )
