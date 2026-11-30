@@ -24,13 +24,17 @@ import org.kodein.di.instance
 fun activityModule(activity: MainActivity) = DI.Module("activity") {
     bindProvider<MainActivity> { activity }
     bindSingleton<StopSubmissionPreference> { StopSubmissionPreference(activity.applicationContext) }
-    bindSingleton<RealtimeClient> { RealtimeClient(instance(), instance(), instance<CryptoCfdExecutionFeed>()) }
+    bindSingleton<RealtimeClient> {
+        RealtimeClient(
+            instance(), instance(), publicFeed = false, startPrivate = true,
+            executionFeed = instance<CryptoCfdExecutionFeed>()
+        )
+    }
     bind<CurrentStatusService> {
         eagerSingleton {
             CurrentStatusService(
                 instance(), instance(), null,
-                maximumOrderSize = instance<CryptoCfdAccountPreference>().maximumOrderSize,
-                executionVisibility = activity.orderVisible.asObservable()
+                maximumOrderSize = instance<CryptoCfdAccountPreference>().maximumOrderSize
             )
         }
     }

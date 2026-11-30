@@ -23,28 +23,43 @@ import java.lang.reflect.Type
 class RealtimeClient internal constructor(
     val gson: Gson,
     val preference: APITokenPreference,
-    private val socket: Socket,
-    private val publicFeed: Boolean = true,
+    socket: Socket?,
+    publicFeed: Boolean = true,
+    startPrivate: Boolean = publicFeed,
+    private val createPublicSocket: () -> Socket = ::newRealtimeSocket,
     executionFeed: CryptoCfdExecutionFeed? = null,
     private val createPrivateSocket: () -> Socket
 ) {
-    constructor(gson: Gson, preference: APITokenPreference) : this(gson, preference, CryptoCfdExecutionFeed(gson))
+    constructor(gson: Gson, preference: APITokenPreference) :
+        this(gson, preference, publicFeed = true, executionFeed = CryptoCfdExecutionFeed(gson))
 
-    internal constructor(gson: Gson, preference: APITokenPreference, executionFeed: CryptoCfdExecutionFeed) :
-        this(gson, preference, newRealtimeSocket(), executionFeed = executionFeed, createPrivateSocket = ::newRealtimeSocket)
-
-    internal constructor(gson: Gson, preference: APITokenPreference, publicFeed: Boolean) : this(
+    internal constructor(
+        gson: Gson,
+        preference: APITokenPreference,
+        publicFeed: Boolean,
+        startPrivate: Boolean = publicFeed,
+        executionFeed: CryptoCfdExecutionFeed? = null
+    ) : this(
         gson,
         preference,
-        newRealtimeSocket(),
+        null,
         publicFeed,
+        startPrivate,
+        executionFeed = executionFeed,
         createPrivateSocket = ::newRealtimeSocket
     )
 
     val board: PublishSubject<Board> = PublishSubject.create<Board>()
     val boardSnapshot: PublishSubject<Board> = PublishSubject.create<Board>()
     private val closed = CompletableSubject.create()
-    internal val executionEvents = executionFeed?.events?.takeUntil(closed.toObservable<Unit>()) ?: Observable.empty()
+    private val publicFeedActive = BehaviorSubject.createDefault(publicFeed)
+    internal val executionEvents: Observable<CryptoCfdExecutionFeed.Event> = publicFeedActive
+        .distinctUntilChanged()
+        .switchMap<CryptoCfdExecutionFeed.Event> { active ->
+            if (active && executionFeed != null) executionFeed.events
+            else Observable.just(CryptoCfdExecutionFeed.Event.Disconnected)
+        }
+        .takeUntil(closed.toObservable<Unit>())
     val executions: Observable<List<Execution>> =
         executionEvents.ofType(CryptoCfdExecutionFeed.Event.Executions::class.java).map { it.batch }
     private val childEvents = PublishSubject.create<PrivateEvent<List<ChildOrderEvent>>>()
@@ -67,20 +82,12 @@ class RealtimeClient internal constructor(
     private var account: PrivateRealtimeConnection? = null
     @Volatile private var disconnected = false
 
+    @Volatile private var publicSocket: Socket? = null
+    internal val isPublicFeedActive: Boolean get() = publicSocket != null
+
     init {
-        socket.on(Socket.EVENT_CONNECT) {
-            publicChannels.forEach { channel -> socket.emit("subscribe", channel) }
-        }
-        publicChannels.forEach { channel ->
-            socket.on(channel) { events -> events.forEach { publishEvent(channel, it) } }
-        }
-        socket.on(Socket.EVENT_DISCONNECT) {
-            synchronized(accountLock) {
-                if (!disconnected) publicDisconnects.onNext(Unit)
-            }
-        }
-        if (publicFeed) {
-            socket.connect()
+        if (publicFeed) connectPublicFeed(socket ?: createPublicSocket())
+        if (startPrivate) {
             authenticationWorker.schedule {
                 synchronized(credentialLock) {
                     val needsAccount = synchronized(accountLock) { !disconnected && account == null }
@@ -88,6 +95,42 @@ class RealtimeClient internal constructor(
                 }
             }
         }
+    }
+
+    internal fun setPublicFeedActive(active: Boolean): Unit = synchronized(accountLock) {
+        if (disconnected || active == isPublicFeedActive) return@synchronized
+        if (active) connectPublicFeed(createPublicSocket()) else closePublicFeed()
+        publicFeedActive.onNext(active)
+    }
+
+    private fun connectPublicFeed(socket: Socket) {
+        publicSocket = socket
+        socket.on(Socket.EVENT_CONNECT) {
+            synchronized(accountLock) {
+                if (publicSocket === socket) publicChannels.forEach { socket.emit("subscribe", it) }
+            }
+        }
+        publicChannels.forEach { channel ->
+            socket.on(channel) { events ->
+                synchronized(accountLock) {
+                    if (publicSocket === socket) events.forEach { publishEvent(channel, it) }
+                }
+            }
+        }
+        socket.on(Socket.EVENT_DISCONNECT) {
+            synchronized(accountLock) {
+                if (publicSocket === socket) publicDisconnects.onNext(Unit)
+            }
+        }
+        socket.connect()
+    }
+
+    private fun closePublicFeed() {
+        val socket = publicSocket ?: return
+        publicSocket = null
+        socket.off()
+        socket.disconnect()
+        publicDisconnects.onNext(Unit)
     }
 
     internal fun updateAccount(save: () -> Unit) = synchronized(credentialLock) {
@@ -107,11 +150,10 @@ class RealtimeClient internal constructor(
         if (disconnected) return@synchronized
         disconnected = true
         authenticationWorker.dispose()
-        publicDisconnects.onNext(Unit)
+        closePublicFeed()
+        publicFeedActive.onNext(false)
         closed.onComplete()
         closeAccount()
-        socket.off()
-        socket.disconnect()
     }
 
     private fun connectSavedAccount() {
@@ -139,8 +181,7 @@ class RealtimeClient internal constructor(
         account = null
     }
 
-    private fun publishEvent(channel: String, event: Any?): Unit = synchronized(accountLock) {
-        if (disconnected) return@synchronized
+    private fun publishEvent(channel: String, event: Any?) {
         when (event) {
             is JSONObject -> publish(channel, event.toString())
             is JSONArray -> publish(channel, event.toString())

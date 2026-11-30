@@ -19,13 +19,13 @@ class OrderView(context: Context?, attr: AttributeSet?) : BaseView(context, attr
     val presenter: OrderPresenter by instance()
     private val binding by lazy { OrderViewBinding.bind(this) }
     private var pagerConfigured = false
-    private val pollingObserver = object : DefaultLifecycleObserver {
+    private val orderLifecycle = object : DefaultLifecycleObserver {
         override fun onStart(owner: LifecycleOwner) {
-            activity.orderVisible.value = true
+            activity.setOrderFeedActive(true)
             presenter.startPolling()
         }
 
-        override fun onStop(owner: LifecycleOwner) = stopUpdates()
+        override fun onStop(owner: LifecycleOwner) = stopMarketUpdates()
     }
 
     override fun onAttachedToWindow() {
@@ -38,19 +38,19 @@ class OrderView(context: Context?, attr: AttributeSet?) : BaseView(context, attr
             setupPager()
             pagerConfigured = true
         }
-        activity.lifecycle.addObserver(pollingObserver)
+        activity.lifecycle.addObserver(orderLifecycle)
     }
 
     override fun onDetachedFromWindow() {
-        activity.lifecycle.removeObserver(pollingObserver)
-        stopUpdates()
+        activity.lifecycle.removeObserver(orderLifecycle)
+        stopMarketUpdates()
         presenter.dropView(this)
         super.onDetachedFromWindow()
     }
 
-    private fun stopUpdates() {
-        activity.orderVisible.value = false
+    private fun stopMarketUpdates() {
         presenter.stopPolling()
+        activity.setOrderFeedActive(false)
     }
 
     private fun setupPager() {

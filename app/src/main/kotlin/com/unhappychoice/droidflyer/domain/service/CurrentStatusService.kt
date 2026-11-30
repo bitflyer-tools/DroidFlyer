@@ -30,8 +30,9 @@ class CurrentStatusService internal constructor(
     parentEvents: Observable<PrivateEvent<List<ParentOrderEvent>>> = Observable.empty(),
     privateChannelAvailability: Observable<PrivateEvent<Boolean>> = Observable.empty(),
     submissionGuard: StopSubmissionGuard = StopSubmissionGuard.inMemory(),
-    publicFeedDisconnects: Observable<Unit> = Observable.never(),
+    private val publicFeedDisconnects: Observable<Unit> = Observable.never(),
     maximumOrderSize: Variable<Double> = Variable(CryptoCfdOrderSize.INDIVIDUAL_MAXIMUM),
+    private val isPublicFeedActive: () -> Boolean = { true },
     private val now: () -> Long = System::currentTimeMillis
 ) {
     constructor(apiClient: APIClientV1, realtimeClient: RealtimeClient, privateClient: APIClientV1?) :
@@ -40,11 +41,10 @@ class CurrentStatusService internal constructor(
     internal constructor(
         apiClient: APIClientV1, realtimeClient: RealtimeClient, privateClient: APIClientV1?,
         submissionGuard: StopSubmissionGuard = StopSubmissionGuard.inMemory(),
-        maximumOrderSize: Variable<Double> = Variable(CryptoCfdOrderSize.INDIVIDUAL_MAXIMUM),
-        executionVisibility: Observable<Boolean> = Observable.just(true)
+        maximumOrderSize: Variable<Double> = Variable(CryptoCfdOrderSize.INDIVIDUAL_MAXIMUM)
     ) : this(
         apiClient,
-        realtimeClient.executionEvents.marketPrices(executionVisibility),
+        realtimeClient.executionEvents.marketPrices(),
         boardUpdates(realtimeClient.boardSnapshot, realtimeClient.board),
         realtimeClient.childOrderEvents,
         privateClient,
@@ -52,7 +52,8 @@ class CurrentStatusService internal constructor(
         realtimeClient.privateChannelAvailability,
         submissionGuard,
         realtimeClient.publicFeedDisconnects,
-        maximumOrderSize
+        maximumOrderSize,
+        isPublicFeedActive = realtimeClient::isPublicFeedActive
     )
 
     internal val privateState = PrivateTradingState(
@@ -171,7 +172,7 @@ class CurrentStatusService internal constructor(
     private fun requestRefresh(followUp: Boolean) {
         statusRefresh.request(followUp)
         activeOrderRefresh.request(followUp)
-        boardRefresh.request(followUp = false)
+        if (isPublicFeedActive()) boardRefresh.request(followUp = false)
     }
 
     internal fun initializeAccount(
@@ -286,9 +287,11 @@ class CurrentStatusService internal constructor(
     private fun refreshBoard(): Completable =
         Observable.defer {
             val revision = boardFallback.requestRevision() ?: return@defer Observable.empty<BoardUpdate>()
+            if (!isPublicFeedActive()) return@defer Observable.empty<BoardUpdate>()
             apiClient.getBoard("FX_BTC_JPY").map { BoardUpdate(it, BoardSource.REST, revision) }
         }
             .subscribeOnIoObserveOnUI()
+            .takeUntil(publicFeedDisconnects)
             .publishStatus(restBoards::onNext)
 }
 
@@ -299,10 +302,8 @@ private fun <T> Observable<PrivateEvent<List<T>>>.forTradingProduct(
         PrivateEvent(batch.value.filter { productCode(it) == "FX_BTC_JPY" }, batch.isCurrent)
     }.filter { it.value.isNotEmpty() }
 
-private fun Observable<Event>.marketPrices(visibility: Observable<Boolean>): Observable<MarketPrice> =
-    visibility.distinctUntilChanged().switchMap { visible ->
-        if (visible) this else Observable.just(Event.Disconnected)
-    }.flatMapMaybe { event ->
+private fun Observable<Event>.marketPrices(): Observable<MarketPrice> =
+    flatMapMaybe { event ->
         when (event) {
             Event.Disconnected -> Maybe.just(MarketPrice(null))
             is Event.Executions -> Maybe.just(latestMarketPrice(event.batch)).filter { it.yen != null }

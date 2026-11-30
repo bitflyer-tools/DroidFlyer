@@ -7,6 +7,7 @@ import com.unhappychoice.droidflyer.extension.Variable
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.PrivateEvent
 import io.reactivex.rxjava3.core.Observable
 import io.reactivex.rxjava3.subjects.PublishSubject
+import com.google.gson.JsonParseException
 import com.google.gson.JsonParser
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.http.APIClientV1
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.http.request.StopOrderRequest
@@ -41,6 +42,7 @@ class StopOrderServiceTest {
     private var failingHistoryState: String? = null
     private var parentId = 100L
     private var submissionStatus = 200
+    private var submissionBody = """{"parent_order_acceptance_id":"acceptance-1"}"""
     private var loseSubmissionResponse = false
     private var parentState = "ACTIVE"
     private var size = 0.01
@@ -106,6 +108,8 @@ class StopOrderServiceTest {
         assertTrue(service.submit(service.confirmation(stopRequest())) { received += it.getOrThrow() })
         serviceScheduler.advanceTimeBy(32, SECONDS)
         assertEquals(listOf("acceptance-1"), received)
+        assertFalse(service.reconcilingSubmission.value)
+        assertNull(service.confirmSubmissionRecovery())
         val request = requests.single { it.method == "POST" }
         assertEquals("POST", request.method)
         assertEquals("/v1/me/sendparentorder", request.url.encodedPath)
@@ -119,6 +123,34 @@ class StopOrderServiceTest {
         assertEquals(StopOrderStatus.WAITING, order.status)
         assertTrue(order.canCancel)
         assertTrue(requests.any { it.url.queryParameter("parent_order_state") == "ACTIVE" })
+    }
+
+    @Test
+    fun malformedSuccessfulSubmissionsKeepReservationForReconciliation() {
+        val invalidBodies = listOf("{}") + listOf("null", "\"\"", "\"  \"", "123", "true", "{}", "[]").map {
+            """{"parent_order_acceptance_id":$it}"""
+        }
+        invalidBodies.forEach { body ->
+            submissionBody = body
+            requests.clear()
+            val service = service()
+            try {
+                val confirmation = service.confirmation(stopRequest())
+                val results = mutableListOf<Result<String>>()
+
+                assertTrue(body, service.submit(confirmation) { results += it })
+                serviceScheduler.triggerActions()
+
+                assertTrue(body, results.single().exceptionOrNull() is JsonParseException)
+                assertFalse(body, service.submitting.value)
+                assertTrue(body, service.reconcilingSubmission.value)
+                assertFalse(body, service.submit(confirmation) { fail("Submitted while reconciling") })
+                assertNotNull(body, service.confirmSubmissionRecovery())
+                assertEquals(body, 1, requests.count { it.method == "POST" })
+            } finally {
+                service.dispose()
+            }
+        }
     }
 
     @Test
@@ -2062,7 +2094,7 @@ class StopOrderServiceTest {
         "/v1/me/getcollateral" -> 200 to """{"collateral":0}"""
         "/v1/me/sendparentorder" -> {
             if (loseSubmissionResponse) throw IOException("Connection closed before receiving the response")
-            if (submissionStatus == 200) 200 to """{"parent_order_acceptance_id":"acceptance-1"}"""
+            if (submissionStatus == 200) 200 to submissionBody
             else submissionStatus to """{"status":-1,"error_message":"Invalid order"}"""
         }
         "/v1/me/getparentorders" -> {
