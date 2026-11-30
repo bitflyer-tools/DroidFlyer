@@ -348,7 +348,7 @@ class SettingsPresenterTest {
             timer.advanceTimeBy(18, TimeUnit.SECONDS)
             val publicReads = List(5) { "/v1/board" }
             assertEquals(publicReads, requestPaths())
-            assertEquals(100.0, status.board.value.midPrice, 0.0)
+            assertEquals(100.0, status.boardView.value.board.midPrice, 0.0)
 
             val settings = SettingsPresenter(api, preference, accountPreference)
             settings.key.value = "submitted-key"
