@@ -18,12 +18,15 @@ data class ChildOrderAcceptance(val acceptanceId: String) {
             json: JsonElement,
             type: Type,
             context: JsonDeserializationContext
-        ): ChildOrderAcceptance {
-            val id = if (json.isJsonObject) json.asJsonObject.get("child_order_acceptance_id") else null
-            if (id == null || !id.isJsonPrimitive || !id.asJsonPrimitive.isString || id.asString.isBlank()) {
-                throw JsonParseException("Expected a nonblank child_order_acceptance_id string")
-            }
-            return ChildOrderAcceptance(id.asString)
-        }
+        ): ChildOrderAcceptance =
+            ChildOrderAcceptance(json.requireAcceptanceId("child_order_acceptance_id"))
     }
+}
+
+internal fun JsonElement.requireAcceptanceId(field: String): String {
+    val id = if (isJsonObject) asJsonObject.get(field) else null
+    if (id == null || !id.isJsonPrimitive || !id.asJsonPrimitive.isString || id.asString.isBlank()) {
+        throw JsonParseException("Expected a nonblank $field string")
+    }
+    return id.asString
 }

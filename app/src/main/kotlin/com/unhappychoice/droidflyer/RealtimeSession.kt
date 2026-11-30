@@ -49,6 +49,8 @@ internal class RealtimeSession(
             .addTo(subscriptions)
     }
 
+    fun setPublicFeedActive(active: Boolean) = client.setPublicFeedActive(active)
+
     fun close() {
         subscriptions.dispose()
         status?.dispose()
