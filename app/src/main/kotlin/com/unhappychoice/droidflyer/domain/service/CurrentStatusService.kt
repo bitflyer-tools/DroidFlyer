@@ -28,8 +28,9 @@ class CurrentStatusService internal constructor(
     parentEvents: Observable<PrivateEvent<List<ParentOrderEvent>>> = Observable.empty(),
     privateChannelAvailability: Observable<PrivateEvent<Boolean>> = Observable.empty(),
     submissionGuard: StopSubmissionGuard = StopSubmissionGuard.inMemory(),
-    publicFeedDisconnects: Observable<Unit> = Observable.never(),
+    private val publicFeedDisconnects: Observable<Unit> = Observable.never(),
     maximumOrderSize: Variable<Double> = Variable(CryptoCfdOrderSize.INDIVIDUAL_MAXIMUM),
+    private val isPublicFeedActive: () -> Boolean = { true },
     private val now: () -> Long = System::currentTimeMillis
 ) {
     constructor(apiClient: APIClientV1, realtimeClient: RealtimeClient, privateClient: APIClientV1?) :
@@ -49,7 +50,8 @@ class CurrentStatusService internal constructor(
         realtimeClient.privateChannelAvailability,
         submissionGuard,
         realtimeClient.publicFeedDisconnects,
-        maximumOrderSize
+        maximumOrderSize,
+        isPublicFeedActive = realtimeClient::isPublicFeedActive
     )
 
     internal val privateState = PrivateTradingState(
@@ -171,7 +173,7 @@ class CurrentStatusService internal constructor(
     private fun requestRefresh(followUp: Boolean) {
         statusRefresh.request(followUp)
         activeOrderRefresh.request(followUp)
-        boardRefresh.request(followUp = false)
+        if (isPublicFeedActive()) boardRefresh.request(followUp = false)
     }
 
     internal fun initializeAccount(
@@ -286,9 +288,11 @@ class CurrentStatusService internal constructor(
     private fun refreshBoard(): Completable =
         Observable.defer {
             val revision = boardFallback.requestRevision() ?: return@defer Observable.empty<BoardUpdate>()
+            if (!isPublicFeedActive()) return@defer Observable.empty<BoardUpdate>()
             apiClient.getBoard("FX_BTC_JPY").map { BoardUpdate(it, BoardSource.REST, revision) }
         }
             .subscribeOnIoObserveOnUI()
+            .takeUntil(publicFeedDisconnects)
             .publishStatus(restBoards::onNext)
 }
 
