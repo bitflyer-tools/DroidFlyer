@@ -10,21 +10,23 @@ internal class StopSubmissionGuard(
 ) {
     val states = reservation.changes.hide()
 
-    fun pending(): String? = synchronized(reservation) { reservation.id }
+    val state get() = reservation.current.state
 
-    fun pendingRecovery(): String? = synchronized(reservation) {
-        reservation.id.takeIf { reservation.state == StopSubmissionState.RECOVERY_REQUIRED }
-    }
+    fun pending(): String? = reservation.current.id
+
+    fun pendingRecovery(): String? =
+        reservation.current.takeIf { it.state == StopSubmissionState.RECOVERY_REQUIRED }?.id
 
     fun reserve(id: String): Boolean = synchronized(reservation) {
-        if (reservation.id != null) return@synchronized false
-        val saved = persist(id)
-        reservation.update(id, if (saved) StopSubmissionState.IN_FLIGHT else StopSubmissionState.RECOVERY_REQUIRED)
-        saved
+        if (pending() != null) return@synchronized false
+        reservation.update(id, StopSubmissionState.IN_FLIGHT)
+        if (persist(id)) return@synchronized true
+        reservation.update(id, StopSubmissionState.RECOVERY_REQUIRED)
+        false
     }
 
     fun finish(id: String, definitive: Boolean = false) = synchronized(reservation) {
-        if (reservation.id != id || reservation.state != StopSubmissionState.IN_FLIGHT) return@synchronized
+        if (pending() != id || state != StopSubmissionState.IN_FLIGHT) return@synchronized
         if (definitive && persist(null)) {
             reservation.update(null, StopSubmissionState.IDLE)
         } else {
@@ -38,15 +40,20 @@ internal class StopSubmissionGuard(
         true
     }
 
-    class Reservation(internal var id: String?) {
-        internal var state = if (id == null) StopSubmissionState.IDLE else StopSubmissionState.RECOVERY_REQUIRED
-        internal val changes = BehaviorSubject.createDefault(state).toSerialized()
+    class Reservation(id: String?) {
+        @Volatile
+        internal var current = Snapshot(
+            id, if (id == null) StopSubmissionState.IDLE else StopSubmissionState.RECOVERY_REQUIRED
+        )
+            private set
+        internal val changes = BehaviorSubject.createDefault(current.state).toSerialized()
 
         internal fun update(id: String?, state: StopSubmissionState) {
-            this.id = id
-            this.state = state
+            current = Snapshot(id, state)
             changes.onNext(state)
         }
+
+        internal data class Snapshot(val id: String?, val state: StopSubmissionState)
     }
 
     companion object {

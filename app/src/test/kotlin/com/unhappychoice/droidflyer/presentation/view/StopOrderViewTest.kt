@@ -102,6 +102,7 @@ class StopOrderViewTest {
         assertEquals(form.resources.getString(R.string.stop_submit_in_progress), submissionStatus.text.toString())
 
         response.onError(IOException("Response lost"))
+        requests.triggerActions()
         shadowOf(Looper.getMainLooper()).idle()
         assertFalse(review.isEnabled)
         assertTrue(recovery.isVisible)
@@ -110,6 +111,8 @@ class StopOrderViewTest {
         recovery.performClick()
         val dialog = ShadowDialog.getLatestDialog() as AlertDialog
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+        requests.triggerActions()
         shadowOf(Looper.getMainLooper()).idle()
         assertTrue(review.isEnabled)
         assertFalse(recovery.isVisible)

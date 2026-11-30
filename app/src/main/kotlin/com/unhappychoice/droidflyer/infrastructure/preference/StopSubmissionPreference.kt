@@ -12,7 +12,7 @@ internal class StopSubmissionPreference(context: Context) {
     fun forApiKey(apiKey: String): StopSubmissionGuard {
         val key = MessageDigest.getInstance("SHA-256").digest(apiKey.toByteArray())
             .joinToString("") { "%02x".format(it) }
-        val reservation = synchronized(lock) {
+        val reservation = synchronized(states) {
             states.getOrPut(preferences) { mutableMapOf() }.getOrPut(key) {
                 StopSubmissionGuard.Reservation(preferences.getString(key, null))
             }
@@ -29,7 +29,6 @@ internal class StopSubmissionPreference(context: Context) {
     }
 
     private companion object {
-        val lock = Any()
         val states = WeakHashMap<SharedPreferences, MutableMap<String, StopSubmissionGuard.Reservation>>()
     }
 }

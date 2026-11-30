@@ -173,6 +173,10 @@ class CredentialReplacementAcrossLiveSessionsTest {
         }
         val recover = checkNotNull(stopServices.first().confirmSubmissionRecovery())
         assertTrue(recover())
+        runSchedulers()
+        stopServices.forEach { stopOrders ->
+            assertEquals(StopSubmissionState.IDLE, stopOrders.submissionState.value)
+        }
         assertNull(stopServices.last().confirmSubmissionRecovery())
     }
 

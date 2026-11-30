@@ -414,6 +414,7 @@ class RealtimeClientTest {
                 val recover = checkNotNull(second.confirmSubmissionRecovery())
                 assertTrue(recover())
                 assertFalse(recover())
+                scheduler.triggerActions()
             }
             val expectedStates = buildList {
                 add(StopSubmissionState.IDLE)
@@ -454,6 +455,7 @@ class RealtimeClientTest {
         assertEquals(StopSubmissionState.IN_FLIGHT, survivor.submissionState.value)
         assertNull(survivor.confirmSubmissionRecovery())
         original.dispose()
+        scheduler.triggerActions()
 
         val other = start("second")
         try {
@@ -463,6 +465,7 @@ class RealtimeClientTest {
             scheduler.triggerActions()
             verify(api).sendParentOrder(any())
             assertTrue(checkNotNull(survivor.confirmSubmissionRecovery()).invoke())
+            scheduler.triggerActions()
             assertEquals(StopSubmissionState.IDLE, survivor.submissionState.value)
             whenever(api.sendParentOrder(any())).thenReturn(Observable.just(ParentOrderAcceptance("accepted")))
             assertTrue(survivor.submit(survivor.confirmation(order)) { assertEquals("accepted", it.getOrThrow()) })
@@ -489,6 +492,7 @@ class RealtimeClientTest {
         try {
             assertEquals(StopSubmissionState.RECOVERY_REQUIRED, stops.submissionState.value)
             assertTrue(checkNotNull(stops.confirmSubmissionRecovery()).invoke())
+            scheduler.triggerActions()
             assertEquals(StopSubmissionState.IDLE, stops.submissionState.value)
             assertFalse(preferences.contains(keyHash))
         } finally {

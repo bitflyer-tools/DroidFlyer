@@ -24,6 +24,7 @@ import com.unhappychoice.droidflyer.presentation.presenter.StopOrderPresenter
 import com.unhappychoice.droidflyer.presentation.style.DefaultStyle
 import com.unhappychoice.droidflyer.presentation.view.core.BaseView
 import com.unhappychoice.droidflyer.presentation.view.core.showTradingConfirmation
+import io.reactivex.rxjava3.core.Observable
 import io.reactivex.rxjava3.kotlin.addTo
 import org.kodein.di.instance
 
@@ -94,13 +95,15 @@ class StopOrderView(context: Context) : BaseView(context, null) {
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        stops.submissionState.asObservable().subscribeNext { state ->
-            val message = state.statusMessage()
-            review.isEnabled = state == StopSubmissionState.IDLE
-            submissionStatus.isVisible = message != null
-            message?.let(submissionStatus::setText)
-            recoverSubmission.isVisible = state == StopSubmissionState.RECOVERY_REQUIRED
-        }.addTo(bag)
+        Observable.combineLatest(stops.submissionState.asObservable(), stops.submitting.asObservable(), ::Pair)
+            .subscribeNext { (state, busy) ->
+                val message = state.statusMessage() ?: R.string.stop_submit_in_progress.takeIf { busy }
+                review.isEnabled = state == StopSubmissionState.IDLE && !busy
+                submissionStatus.isVisible = message != null
+                message?.let(submissionStatus::setText)
+                recoverSubmission.isVisible = state == StopSubmissionState.RECOVERY_REQUIRED
+                recoverSubmission.isEnabled = !busy
+            }.addTo(bag)
     }
 
     override fun onDetachedFromWindow() {
@@ -152,6 +155,10 @@ class StopOrderView(context: Context) : BaseView(context, null) {
                 quantity.text.clear()
                 price.text.clear()
                 sides.clearCheck()
+            }
+            if (result.exceptionOrNull() is StopOrderService.ReservationFailed) {
+                val message = stops.submissionState.value.statusMessage() ?: R.string.stop_review_again
+                showMessage(context.getString(message))
             }
         }
         if (!started) {

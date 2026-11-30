@@ -13,6 +13,7 @@ import com.unhappychoice.droidflyer.infrastructure.bitflyer.model.ParentOrderEve
 import io.reactivex.rxjava3.core.Completable
 import io.reactivex.rxjava3.core.Observable
 import io.reactivex.rxjava3.core.Scheduler
+import io.reactivex.rxjava3.core.Single
 import io.reactivex.rxjava3.disposables.CompositeDisposable
 import io.reactivex.rxjava3.disposables.SerialDisposable
 import io.reactivex.rxjava3.kotlin.addTo
@@ -20,6 +21,7 @@ import io.reactivex.rxjava3.subjects.CompletableSubject
 import retrofit2.HttpException
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 internal class StopOrderService(
     client: APIClientV1?,
@@ -30,8 +32,11 @@ internal class StopOrderService(
 ) {
     class SubmissionRejected(cause: HttpException) : RuntimeException("bitFlyer rejected the stop order", cause)
 
+    class ReservationFailed : RuntimeException("Could not reserve the stop order submission")
+
     val orders = Variable<List<StopOrder>>(emptyList())
     val loadFailed = Variable(false)
+    val submitting = Variable(false)
     val submissionState = Variable(StopSubmissionState.IDLE)
     val cancelling = Variable<Set<String>>(emptySet())
 
@@ -95,38 +100,45 @@ internal class StopOrderService(
     fun confirmSubmissionRecovery(): (() -> Boolean)? {
         val current = account
         val pending = current.guard.pendingRecovery() ?: return null
-        return {
-            current === account && !requests.isDisposed && current.guard.recover(pending)
-        }
+        return { recoverSubmission(current, pending) }
     }
 
     fun submit(confirmation: Confirmation, result: (Result<String>) -> Unit): Boolean {
         val current = account
-        if (confirmation.account !== current || !orderEventsReady || requests.isDisposed ||
+        if (confirmation.account !== current || !orderEventsReady || submitting.value ||
+            current.guard.state != StopSubmissionState.IDLE || requests.isDisposed ||
             !CryptoCfdOrderSize.isValid(confirmation.order.size, maximumOrderSize)
         ) return false
         val client = current.client ?: return false
         val id = UUID.randomUUID().toString()
-        if (!current.guard.reserve(id)) return false
-        Observable.defer { client.sendParentOrder(SendParentOrderRequest(confirmation.order)) }
-            .map { response -> requireNotNull(response.parentOrderAcceptanceId?.takeIf(String::isNotBlank)) }
-            .map { Result.success(it) }
-            .onErrorReturn { error ->
-                if (error is HttpException && error.code() in 400..499 && error.code() != 408) {
-                    Result.failure(SubmissionRejected(error))
-                } else {
-                    Result.failure(error)
+        submitting.value = true
+        // Let durable cleanup finish even if the account ends while a write is in progress.
+        Observable.defer { submitReserved(current, client, confirmation.order, id) }
+            .subscribeOn(io)
+            .first(SubmissionOutcome(null))
+            .observeOn(io)
+            .map { outcome ->
+                val response = outcome.result
+                current.guard.finish(id, definitive = response?.isSuccess == true ||
+                    response?.exceptionOrNull() is SubmissionRejected)
+                outcome
+            }
+            .doOnError { current.guard.finish(id) }
+            .observeOn(main)
+            .subscribe({ outcome ->
+                finishSubmissionOperation()
+                if (current === account && !requests.isDisposed) {
+                    outcome.result?.let { response ->
+                        result(response)
+                        if (current === account && response.exceptionOrNull() !is ReservationFailed) {
+                            requestRefresh(Refresh.REGULAR, requiresNewScan = true)
+                        }
+                    }
                 }
-            }
-            .subscribeOn(io).observeOn(main)
-            .takeUntil(current.ended.toObservable<Unit>())
-            .doFinally { current.guard.finish(id) }
-            .subscribeNext { outcome ->
-                current.guard.finish(id, definitive = outcome.isSuccess || outcome.exceptionOrNull() is SubmissionRejected)
-                result(outcome)
-                if (current === account) requestRefresh(Refresh.REGULAR, requiresNewScan = true)
-            }
-            .addTo(requests)
+            }, { error ->
+                finishSubmissionOperation()
+                if (current === account && !requests.isDisposed) result(Result.failure(error))
+            })
         return true
     }
 
@@ -256,10 +268,62 @@ internal class StopOrderService(
     fun refresh(recoverTriggers: Boolean = false) =
         requestRefresh(if (recoverTriggers) Refresh.RECOVERY else Refresh.REGULAR)
 
+    private fun recoverSubmission(current: Account, pending: String): Boolean {
+        if (current !== account || submitting.value || current.guard.pendingRecovery() != pending ||
+            requests.isDisposed
+        ) return false
+        submitting.value = true
+        Single.fromCallable {
+            !current.ended.hasComplete() && current.guard.recover(pending)
+        }.subscribeOn(io).observeOn(main)
+            .subscribe({ finishSubmissionOperation() }, { finishSubmissionOperation() })
+        return true
+    }
+
+    private fun submitReserved(
+        current: Account,
+        client: APIClientV1,
+        order: StopOrderRequest,
+        id: String
+    ): Observable<SubmissionOutcome> {
+        if (current.ended.hasComplete()) return Observable.empty()
+        if (!current.guard.reserve(id)) return Observable.just(SubmissionOutcome(Result.failure(ReservationFailed())))
+        val dispatchClaimed = AtomicBoolean()
+        return Observable.defer {
+            if (current.ended.hasComplete() || !dispatchClaimed.compareAndSet(false, true)) Observable.empty()
+            else client.sendParentOrder(SendParentOrderRequest(order))
+        }.map { response -> requireNotNull(response.parentOrderAcceptanceId?.takeIf(String::isNotBlank)) }
+            .map { SubmissionOutcome(Result.success(it)) }
+            .onErrorReturn { error ->
+                val failure = if (error is HttpException && error.code() in 400..499 && error.code() != 408) {
+                    SubmissionRejected(error)
+                } else {
+                    error
+                }
+                SubmissionOutcome(Result.failure(failure))
+            }
+            .takeUntil(current.ended.toObservable<Unit>())
+            .switchIfEmpty(Observable.defer<SubmissionOutcome> {
+                // Claim cleanup before releasing so a concurrent subscription cannot send afterward.
+                if (dispatchClaimed.compareAndSet(false, true)) current.guard.finish(id, definitive = true)
+                Observable.empty()
+            }.subscribeOn(io))
+    }
+
+    private fun finishSubmissionOperation() {
+        if (requests.isDisposed) return
+        submitting.value = false
+    }
+
     private fun observeSubmissionState(current: Account) {
-        submissionStateObserver.set(current.guard.states.subscribeNext { state ->
-            if (current === account) submissionState.value = state
+        updateSubmissionState(current.guard.state)
+        submissionStateObserver.set(current.guard.states.observeOn(main).subscribeNext { state ->
+            if (current === account) updateSubmissionState(state)
         })
+    }
+
+    private fun updateSubmissionState(state: StopSubmissionState) {
+        if (submissionState.value != state) submissionState.value = state
     }
 
     private fun requestRealtimeRefresh(update: Refresh) {
@@ -639,6 +703,8 @@ internal class StopOrderService(
     )
 
     class Confirmation internal constructor(internal val account: Account, val order: StopOrderRequest)
+
+    private data class SubmissionOutcome(val result: Result<String>?)
 
     class Account(val client: APIClientV1?, val guard: StopSubmissionGuard) {
         val ended = CompletableSubject.create()
