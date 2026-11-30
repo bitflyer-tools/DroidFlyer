@@ -938,9 +938,11 @@ class RealtimeClientTest {
             socket.receive(snapshots, oldBoard)
             socket.receive(CRYPTO_CFD_EXECUTIONS_CHANNEL, JSONArray("""[{"price":100}]"""))
             clock.advanceTimeBy(300, MILLISECONDS)
+            assertEquals(listOf(Order(101, 1.0)), service.board.value.asks)
             assertEquals(101L, service.buyPrice.value)
             assertEquals(MarketPrice(100.0), service.currentPrice.value)
 
+            service.limitVisible.value = false
             client.setPublicFeedActive(false)
             clock.triggerActions()
             assertFalse(socket.connected())
@@ -956,6 +958,8 @@ class RealtimeClientTest {
             resumedSocket.receive(Socket.EVENT_CONNECT)
             staleListener.call(oldBoard)
             resumedSocket.receive(deltas, delta)
+            service.limitVisible.value = true
+            assertTrue(service.board.value.asks.isEmpty())
             clock.advanceTimeBy(300, MILLISECONDS)
             assertEquals(listOf(deltas, snapshots, CRYPTO_CFD_EXECUTIONS_CHANNEL), resumedSocket.subscriptions)
             assertEquals(0L, service.buyPrice.value)
@@ -970,6 +974,7 @@ class RealtimeClientTest {
             service.dispose()
             client.disconnect()
             RxAndroidPlugins.reset()
+            RxJavaPlugins.reset()
         }
     }
 

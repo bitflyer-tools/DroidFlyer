@@ -91,17 +91,15 @@ internal fun observeOrderBook(
 
             Observable.merge<OrderBookEvent>(
                 applied.map { book.quotes() }.distinctUntilChanged(),
+                applied.filter { it.source == BoardSource.DISCONNECT }
+                    .map { OrderBookEvent.View(book.view()) },
                 // The first visibility value reflects the starting state, not a transition into view.
                 visibility.skip(1).filter { it }.map { OrderBookEvent.View(book.view()) },
                 visibility.switchMap { isVisible ->
                     if (!isVisible) return@switchMap Observable.empty<OrderBookEvent>()
-                    Observable.merge(
-                        applied.filter { it.source == BoardSource.DISCONNECT }
-                            .map { OrderBookEvent.View(book.view()) },
-                        applied.filter { it.source != BoardSource.DISCONNECT }
-                            .sample(300, TimeUnit.MILLISECONDS, serialScheduler, true)
-                            .map { OrderBookEvent.View(book.view()) }
-                    )
+                    applied.filter { it.source != BoardSource.DISCONNECT }
+                        .sample(300, TimeUnit.MILLISECONDS, serialScheduler, true)
+                        .map { OrderBookEvent.View(book.view()) }
                 }
             )
         }
