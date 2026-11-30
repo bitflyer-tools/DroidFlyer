@@ -154,6 +154,14 @@ class StopOrderView(context: Context) : BaseView(context, null) {
                 price.text.clear()
                 sides.clearCheck()
             }
+            if (result.exceptionOrNull() is StopOrderService.ReservationFailed) {
+                val message = if (stops.reconcilingSubmission.value) {
+                    R.string.stop_submit_reconciling
+                } else {
+                    R.string.stop_review_again
+                }
+                showMessage(context.getString(message))
+            }
         }
         if (!started) {
             when {
