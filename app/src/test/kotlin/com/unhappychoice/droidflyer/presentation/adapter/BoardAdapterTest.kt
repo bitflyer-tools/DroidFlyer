@@ -5,6 +5,7 @@ import android.widget.RelativeLayout
 import android.widget.TextView
 import androidx.recyclerview.widget.RecyclerView
 import com.unhappychoice.droidflyer.R
+import com.unhappychoice.droidflyer.domain.service.OrderBookEvent
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.model.Board
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.model.ChildOrder
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.model.Order
@@ -47,27 +48,27 @@ class BoardAdapterTest {
         val context = RuntimeEnvironment.getApplication()
         val asks = BoardAdapter(context, BoardType.Ask)
         val bids = BoardAdapter(context, BoardType.Bid)
-        val boards = PublishSubject.create<Board>()
+        val boards = PublishSubject.create<OrderBookEvent.View>()
         val scheduler = TestScheduler()
         observeLimitOrderRows(
-            Observable.just(true), boards, Observable.just(1L), Observable.just(emptyList()), scheduler, scheduler
+            Observable.just(true), boards, Observable.just(emptyList()), scheduler, scheduler
         ).subscribe { (rows, orders) ->
             asks.applyRows(rows.asks, rows.groupingSize, orders)
             bids.applyRows(rows.bids, rows.groupingSize, orders)
         }
         val board = Board(0.0, bids = (100L downTo 50L).map { Order(it, 1.0) }, asks = listOf(Order(200, 1.0)))
-        boards.onNext(board)
+        boards.onNext(OrderBookEvent.View(board))
         scheduler.advanceTimeBy(300, MILLISECONDS)
         val askChanges = asks.recordChanges()
         val bidChanges = bids.recordChanges()
 
         val outsideDepth = board.copy(bids = board.bids.dropLast(1) + Order(50, 2.0))
-        boards.onNext(outsideDepth)
+        boards.onNext(OrderBookEvent.View(outsideDepth))
         scheduler.advanceTimeBy(300, MILLISECONDS)
         assertEquals(emptyList<String>(), askChanges)
         assertEquals(emptyList<String>(), bidChanges)
 
-        boards.onNext(outsideDepth.copy(bids = listOf(Order(100, 3.0)) + outsideDepth.bids.drop(1)))
+        boards.onNext(OrderBookEvent.View(outsideDepth.copy(bids = listOf(Order(100, 3.0)) + outsideDepth.bids.drop(1))))
         scheduler.advanceTimeBy(300, MILLISECONDS)
         assertEquals(emptyList<String>(), askChanges)
         assertEquals(listOf("change 0 1"), bidChanges)

@@ -1,43 +1,36 @@
 package com.unhappychoice.droidflyer.presentation.view
 
-import com.unhappychoice.droidflyer.infrastructure.bitflyer.model.Board
+import com.unhappychoice.droidflyer.domain.service.ORDER_BOOK_DISPLAY_DEPTH
+import com.unhappychoice.droidflyer.domain.service.OrderBookEvent
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.model.ChildOrder
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.model.Order
 import io.reactivex.rxjava3.core.Observable
 import io.reactivex.rxjava3.core.Scheduler
 import io.reactivex.rxjava3.schedulers.Schedulers
 
-private const val DISPLAY_DEPTH = 50
-
 internal data class LimitOrderRows(val asks: List<Order>, val bids: List<Order>, val groupingSize: Long)
 
 /** Expects order-book snapshots with ascending asks and descending bids. */
 internal fun observeLimitOrderRows(
     selected: Observable<Boolean>,
-    boards: Observable<Board>,
-    groupingSizes: Observable<Long>,
+    boards: Observable<OrderBookEvent.View>,
     orders: Observable<List<ChildOrder>>,
     renderScheduler: Scheduler,
     preparationScheduler: Scheduler = Schedulers.computation()
 ): Observable<Pair<LimitOrderRows, List<ChildOrder>>> = selected.distinctUntilChanged().switchMap { isSelected ->
     if (!isSelected) return@switchMap Observable.empty()
     Observable.combineLatest(
-        prepareLimitOrderRows(boards, groupingSizes, preparationScheduler),
+        prepareLimitOrderRows(boards, preparationScheduler),
         orders
     ) { rows, activeOrders -> rows to activeOrders }
         .observeOn(renderScheduler)
 }
 
 private fun prepareLimitOrderRows(
-    boards: Observable<Board>,
-    groupingSizes: Observable<Long>,
+    boards: Observable<OrderBookEvent.View>,
     scheduler: Scheduler
 ): Observable<LimitOrderRows> =
-    Observable.combineLatest(
-        boards,
-        groupingSizes
-    ) { board, size -> board to size }
-        .observeOn(scheduler)
+    boards.observeOn(scheduler)
         .map { (board, size) ->
             LimitOrderRows(
                 asks = board.asks.groupVisibleLevels { it.ceiledPrice(size) },
@@ -51,7 +44,7 @@ private inline fun List<Order>.groupVisibleLevels(bucketPrice: (Order) -> Long):
     if (!levels.hasNext()) return emptyList()
 
     val first = levels.next()
-    val rows = ArrayList<Order>(DISPLAY_DEPTH)
+    val rows = ArrayList<Order>(ORDER_BOOK_DISPLAY_DEPTH)
     var price = bucketPrice(first)
     var quantity = 0.0 + first.size
     while (levels.hasNext()) {
@@ -59,7 +52,7 @@ private inline fun List<Order>.groupVisibleLevels(bucketPrice: (Order) -> Long):
         val nextPrice = bucketPrice(level)
         if (nextPrice != price) {
             rows.add(Order(price, quantity))
-            if (rows.size == DISPLAY_DEPTH) return rows
+            if (rows.size == ORDER_BOOK_DISPLAY_DEPTH) return rows
             price = nextPrice
             quantity = 0.0
         }
