@@ -108,7 +108,7 @@ class StopOrderServiceTest {
         assertTrue(service.submit(service.confirmation(stopRequest())) { received += it.getOrThrow() })
         serviceScheduler.advanceTimeBy(32, SECONDS)
         assertEquals(listOf("acceptance-1"), received)
-        assertFalse(service.reconcilingSubmission.value)
+        assertEquals(StopSubmissionState.IDLE, service.submissionState.value)
         assertNull(service.confirmSubmissionRecovery())
         val request = requests.single { it.method == "POST" }
         assertEquals("POST", request.method)
@@ -143,7 +143,7 @@ class StopOrderServiceTest {
 
                 assertTrue(body, results.single().exceptionOrNull() is JsonParseException)
                 assertFalse(body, service.submitting.value)
-                assertTrue(body, service.reconcilingSubmission.value)
+                assertEquals(body, StopSubmissionState.RECOVERY_REQUIRED, service.submissionState.value)
                 assertFalse(body, service.submit(confirmation) { fail("Submitted while reconciling") })
                 assertNotNull(body, service.confirmSubmissionRecovery())
                 assertEquals(body, 1, requests.count { it.method == "POST" })
