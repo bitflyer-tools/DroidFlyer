@@ -12,12 +12,11 @@ internal interface StopSubmissionGuard {
 
     companion object {
         fun inMemory(): StopSubmissionGuard = object : StopSubmissionGuard {
-            private var pending: String? = null
+            @Volatile private var pending: String? = null
             private val changes = BehaviorSubject.createDefault(false).toSerialized()
 
             override val hasPendingSubmission = changes.hide()
 
-            @Synchronized
             override fun pending() = pending
 
             @Synchronized
