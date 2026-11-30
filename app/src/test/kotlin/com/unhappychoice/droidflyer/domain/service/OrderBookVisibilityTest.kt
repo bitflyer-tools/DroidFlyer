@@ -3,15 +3,68 @@ package com.unhappychoice.droidflyer.domain.service
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.model.Board
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.model.Order
 import io.reactivex.rxjava3.schedulers.TestScheduler
+import io.reactivex.rxjava3.subjects.BehaviorSubject
 import io.reactivex.rxjava3.subjects.PublishSubject
 import java.util.concurrent.TimeUnit.MILLISECONDS
+import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class OrderBookVisibilityTest {
     private val scheduler = TestScheduler()
     private val updates = PublishSubject.create<BoardUpdate>()
     private val visibility = PublishSubject.create<Boolean>()
-    private val events = observeOrderBook(updates, scheduler, visible = visibility.startWithItem(false)).test()
+    private val groupingSizes = BehaviorSubject.createDefault(1L)
+    private val events = observeOrderBook(
+        updates, scheduler, visible = visibility.startWithItem(false), groupingSizes = groupingSizes
+    ).test()
+
+    @Test
+    fun deepUpdatesStayOutsideSnapshotsUntilDeletionOrRegroupingBringsThemIntoView() {
+        val bids = (1000L downTo 1L).map { Order(it, 1.0) }
+        val asks = (1001L..2000L).map { Order(it, 1.0) }
+        send(Board(1000.5, bids, asks), BoardSource.SNAPSHOT)
+        visibility.onNext(true)
+        scheduler.triggerActions()
+
+        repeat(3) { index ->
+            val size = 2.0 + index
+            send(Board(0.0, listOf(Order(900L, size)), listOf(Order(1100L, size))))
+            scheduler.advanceTimeBy(300, MILLISECONDS)
+        }
+        val expected = OrderBookEvent.View(Board(1000.5, bids.take(50), asks.take(50)))
+        assertEquals(List(4) { expected }, events.values().filterIsInstance<OrderBookEvent.View>())
+
+        send(Board(0.0, listOf(bids.first().copy(size = 0.0)), listOf(asks.first().copy(size = 0.0))))
+        scheduler.advanceTimeBy(300, MILLISECONDS)
+        assertEquals(
+            OrderBookEvent.View(Board(1000.5, bids.drop(1).take(50), asks.drop(1).take(50))),
+            events.values().last()
+        )
+        assertEquals(OrderBookEvent.Quotes(1002, 999), events.values().filterIsInstance<OrderBookEvent.Quotes>().last())
+
+        groupingSizes.onNext(10L)
+        scheduler.triggerActions()
+        val expandedBids = bids.filter { it.price in 500L..999L }.map {
+            if (it.price == 900L) it.copy(size = 4.0) else it
+        }
+        val expandedAsks = asks.filter { it.price in 1002L..1500L }.map {
+            if (it.price == 1100L) it.copy(size = 4.0) else it
+        }
+        assertEquals(OrderBookEvent.View(Board(1000.5, expandedBids, expandedAsks), 10L), events.values().last())
+    }
+
+    @Test
+    fun snapshotTraversalStopsAtTheFirstLevelOfTheNextBucket() {
+        val levels = (1L..1000L).map { Order(it, 1.0) }
+        var reads = 0
+        val countedLevels = Iterable { levels.asSequence().onEach { reads++ }.iterator() }
+
+        assertEquals(levels.take(50), countedLevels.visibleLevels { it.price })
+        assertEquals(51, reads)
+        reads = 0
+        assertEquals(levels.take(500), countedLevels.visibleLevels { it.ceiledPrice(10L) })
+        assertEquals(501, reads)
+    }
 
     @Test
     fun hiddenLimitSkipsSnapshotsButQuotesTrackDeltasAndDisconnects() {
