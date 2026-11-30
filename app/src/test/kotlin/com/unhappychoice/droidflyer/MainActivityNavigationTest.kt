@@ -326,6 +326,7 @@ class MainActivityNavigationTest {
 
                 assertEquals(adapter, order.viewPager.adapter)
                 assertEquals(4, order.tabLayout.tabCount)
+                assertEquals(activity.getString(R.string.stop), order.tabLayout.getTabAt(2)?.text?.toString())
                 assertEquals(4, order.viewPager.adapter?.count)
                 assertEquals(1, ReflectionHelpers.getField<List<TabLayout.OnTabSelectedListener>>(
                     order.tabLayout, "selectedListeners"
@@ -448,7 +449,7 @@ class MainActivityNavigationTest {
         withPendingStopOrder(R.id.chartIcon) { pending ->
             pending.onNext(ParentOrderAcceptance("accepted-stop"))
             pending.onComplete()
-            shadowOf(Looper.getMainLooper()).idle()
+            drainStatusRequests()
 
             assertEquals(getString(R.string.stop_accepted, "accepted-stop"), snackbarText())
         }
@@ -459,7 +460,7 @@ class MainActivityNavigationTest {
     fun delayedStopOrderRejectionShowsOnSettings() {
         withPendingStopOrder(R.id.settingsIcon) { pending ->
             pending.onError(HttpException(Response.error<ParentOrderAcceptance>(400, "".toResponseBody())))
-            shadowOf(Looper.getMainLooper()).idle()
+            drainStatusRequests()
 
             assertEquals(getString(R.string.stop_submit_rejected), snackbarText())
         }
@@ -471,6 +472,7 @@ class MainActivityNavigationTest {
         withPendingStopOrder(R.id.settingsIcon) { pending ->
             pending.onNext(ParentOrderAcceptance("previous-account"))
             pending.onComplete()
+            background.triggerActions()
             module.direct.instance<CurrentStatusService>().switchAccount(stopOrderStatusClient())
             drainStatusRequests()
 
