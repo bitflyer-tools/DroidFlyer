@@ -408,6 +408,7 @@ class RealtimeClientTest {
                 states.forEach { it.assertValues(false, true) }
                 assertFalse(second.submit(secondConfirmation) { error("Submitted before recovery") })
                 assertTrue(recover())
+                scheduler.triggerActions()
             } else {
                 assertNull(second.confirmSubmissionRecovery())
                 assertFalse(recover())
@@ -452,6 +453,7 @@ class RealtimeClientTest {
             scheduler.triggerActions()
             verify(api).sendParentOrder(any())
             assertTrue(checkNotNull(restarted.confirmSubmissionRecovery()).invoke())
+            scheduler.triggerActions()
             assertFalse(restarted.reconcilingSubmission.value)
             whenever(api.sendParentOrder(any())).thenReturn(Observable.just(ParentOrderAcceptance("accepted")))
             assertTrue(restarted.submit(restarted.confirmation(order)) { assertEquals("accepted", it.getOrThrow()) })
@@ -936,18 +938,18 @@ class RealtimeClientTest {
             assertEquals(MarketPrice(10_000_000.0), service.currentPrice.value)
             assertEquals(10_000_000L, service.buyPrice.value)
             assertEquals(9_980_000L, service.sellPrice.value)
-            assertEquals(listOf(Order(10_000_000, 1.0)), service.board.value.asks)
+            assertEquals(listOf(Order(10_000_000, 1.0)), service.boardView.value.board.asks)
 
             socket.receive(Socket.EVENT_DISCONNECT)
             clock.triggerActions()
             assertEquals(MarketPrice(null), service.currentPrice.value)
             assertEquals(0L, service.buyPrice.value)
             assertEquals(0L, service.sellPrice.value)
-            assertEquals(Board(0.0, emptyList(), emptyList()), service.board.value)
+            assertEquals(Board(0.0, emptyList(), emptyList()), service.boardView.value.board)
 
             service.pollStatus()
             clock.advanceTimeBy(300, MILLISECONDS)
-            assertEquals(fallback, service.board.value)
+            assertEquals(fallback, service.boardView.value.board)
             assertEquals(10_100_000L, service.buyPrice.value)
             assertEquals(10_000_000L, service.sellPrice.value)
 
@@ -963,7 +965,7 @@ class RealtimeClientTest {
             clock.advanceTimeBy(300, MILLISECONDS)
             assertEquals(10_200_000L, service.buyPrice.value)
             assertEquals(10_100_000L, service.sellPrice.value)
-            assertEquals(listOf(Order(10_200_000, 1.0)), service.board.value.asks)
+            assertEquals(listOf(Order(10_200_000, 1.0)), service.boardView.value.board.asks)
         } finally {
             service.dispose()
             client.disconnect()
