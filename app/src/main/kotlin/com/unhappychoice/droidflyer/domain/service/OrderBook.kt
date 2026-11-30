@@ -61,31 +61,35 @@ internal class OrderBookFallback {
         update.requestRevision?.let { it == revision } ?: true
 }
 
+internal const val ORDER_BOOK_DISPLAY_DEPTH = 50
+
 internal sealed class OrderBookEvent {
     data class Quotes(val bestAsk: Long, val bestBid: Long) : OrderBookEvent()
-    data class View(val board: Board) : OrderBookEvent()
+    data class View(val board: Board, val groupingSize: Long = 1L) : OrderBookEvent()
 }
 
 private sealed class OrderBookSignal {
     data class Update(val update: BoardUpdate) : OrderBookSignal()
-    data class Visibility(val visible: Boolean) : OrderBookSignal()
+    data class Display(val visible: Boolean, val groupingSize: Long) : OrderBookSignal()
 }
 
 internal fun observeOrderBook(
     updates: Observable<BoardUpdate>,
     serialScheduler: Scheduler,
     isCurrent: (BoardUpdate) -> Boolean = { true },
-    visible: Observable<Boolean> = Observable.just(true)
+    visible: Observable<Boolean> = Observable.just(true),
+    groupingSizes: Observable<Long> = Observable.just(1L)
 ): Observable<OrderBookEvent> = Observable.defer {
     val book = OrderBook()
     val updateSignals: Observable<OrderBookSignal> = updates.map { OrderBookSignal.Update(it) }
-    val visibilitySignals: Observable<OrderBookSignal> =
-        visible.distinctUntilChanged().map { OrderBookSignal.Visibility(it) }
+    val displaySignals = Observable.combineLatest<Boolean, Long, OrderBookSignal>(visible, groupingSizes) { shown, size ->
+        OrderBookSignal.Display(shown, size)
+    }.distinctUntilChanged()
 
-    // Updates and visibility are merged into one sequence before observeOn so a visibility change
+    // Updates and display settings are merged into one sequence before observeOn so a display change
     // racing a board update is delivered in the order it was actually published, instead of each
     // being queued on its own observeOn and letting one queue's batch run ahead of the other's.
-    Observable.merge(updateSignals, visibilitySignals)
+    Observable.merge(updateSignals, displaySignals)
         .observeOn(serialScheduler)
         .publish { signals ->
             // Shared so the update is applied to the mutable book exactly once, no matter how many
@@ -94,20 +98,23 @@ internal fun observeOrderBook(
                 .map { it.update }
                 .filter { isCurrent(it) && book.apply(it) }
                 .share()
-            val visibility = signals.ofType(OrderBookSignal.Visibility::class.java).map { it.visible }
+            val display = signals.ofType(OrderBookSignal.Display::class.java)
+            val visibility = display.map { it.visible }.distinctUntilChanged()
+            var groupingSize = 1L
 
             Observable.merge<OrderBookEvent>(
                 applied.map { book.quotes() }.distinctUntilChanged(),
-                // The first visibility value reflects the starting state, not a transition into view.
-                visibility.skip(1).filter { it }.map { OrderBookEvent.View(book.view()) },
+                // The first display setting initializes sampling. Later visible changes rebuild immediately.
+                display.doOnNext { groupingSize = it.groupingSize }.skip(1).filter { it.visible }
+                    .map { book.view(groupingSize) },
                 visibility.switchMap { isVisible ->
                     if (!isVisible) return@switchMap Observable.empty<OrderBookEvent>()
                     Observable.merge(
                         applied.filter { it.source == BoardSource.DISCONNECT }
-                            .map { OrderBookEvent.View(book.view()) },
+                            .map { book.view(groupingSize) },
                         applied.filter { it.source != BoardSource.DISCONNECT }
                             .sample(300, TimeUnit.MILLISECONDS, serialScheduler, true)
-                            .map { OrderBookEvent.View(book.view()) }
+                            .map { book.view(groupingSize) }
                     )
                 }
             )
@@ -134,7 +141,14 @@ private class OrderBook {
         bids.firstEntry()?.key ?: 0L
     )
 
-    fun view() = Board(midPrice, bids.immutableLevels(), asks.immutableLevels())
+    fun view(groupingSize: Long) = OrderBookEvent.View(
+        Board(
+            midPrice,
+            bids.values.visibleLevels { it.flooredPrice(groupingSize) },
+            asks.values.visibleLevels { it.ceiledPrice(groupingSize) }
+        ),
+        groupingSize
+    )
 
     private val bids = TreeMap<Long, Order>(reverseOrder())
     private val asks = TreeMap<Long, Order>()
@@ -146,7 +160,20 @@ private class OrderBook {
             if (level.size == 0.0) remove(level.price) else put(level.price, level)
         }
     }
+}
 
-    private fun TreeMap<Long, Order>.immutableLevels(): List<Order> =
-        Collections.unmodifiableList(ArrayList(values))
+internal inline fun Iterable<Order>.visibleLevels(bucketPrice: (Order) -> Long): List<Order> {
+    val result = ArrayList<Order>(ORDER_BOOK_DISPLAY_DEPTH)
+    var previousPrice = 0L
+    var buckets = 0
+    for (level in this) {
+        val price = bucketPrice(level)
+        if (buckets == 0 || price != previousPrice) {
+            if (buckets == ORDER_BOOK_DISPLAY_DEPTH) break
+            buckets++
+            previousPrice = price
+        }
+        result.add(level)
+    }
+    return Collections.unmodifiableList(result)
 }

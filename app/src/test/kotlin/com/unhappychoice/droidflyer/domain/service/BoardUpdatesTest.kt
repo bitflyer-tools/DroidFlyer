@@ -27,7 +27,7 @@ class BoardUpdatesTest {
 
         scheduler.advanceTimeBy(1, TimeUnit.MILLISECONDS)
         val firstView = OrderBookEvent.View(
-            Board(1000.5, listOf(Order(1000, 2.0)) + bids.dropLast(1).reversed(), asks.reversed())
+            Board(1000.5, listOf(Order(1000, 2.0)) + bids.dropLast(1).asReversed().take(49), asks.asReversed().take(50))
         )
         events.assertValues(initialQuotes, firstView)
 
