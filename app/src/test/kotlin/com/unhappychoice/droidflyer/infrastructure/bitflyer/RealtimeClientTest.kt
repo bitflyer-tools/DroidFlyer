@@ -948,6 +948,72 @@ class RealtimeClientTest {
     }
 
     @Test
+    fun resumingPublicFeedRequiresAFreshBoardBaseline() {
+        val resumedSocket = RecordingSocket()
+        val client = RealtimeClient(gson, preference, socket, createPublicSocket = { resumedSocket }) {
+            RecordingSocket()
+        }
+        val api = mock<APIClientV1>()
+        val delayedFallback = PublishSubject.create<Board>()
+        whenever(api.getBoard("FX_BTC_JPY")).thenReturn(delayedFallback)
+        val clock = TestScheduler()
+        RxJavaPlugins.setIoSchedulerHandler { Schedulers.trampoline() }
+        RxJavaPlugins.setSingleSchedulerHandler { clock }
+        RxAndroidPlugins.setMainThreadSchedulerHandler { clock }
+        val service = CurrentStatusService(api, client, null)
+        val snapshots = "lightning_board_snapshot_FX_BTC_JPY"
+        val deltas = "lightning_board_FX_BTC_JPY"
+        val oldBoard = JSONObject("""{"mid_price":100,"bids":[],"asks":[{"price":101,"size":1}]}""")
+        val freshBoard = JSONObject("""{"mid_price":110,"bids":[],"asks":[{"price":111,"size":1}]}""")
+        val delta = JSONObject("""{"mid_price":110,"bids":[],"asks":[{"price":109,"size":1}]}""")
+        try {
+            assertTrue(delayedFallback.hasObservers())
+            val staleListener = socket.listeners(snapshots).single()
+            socket.receive(Socket.EVENT_CONNECT)
+            socket.receive(snapshots, oldBoard)
+            socket.receive(CRYPTO_CFD_EXECUTIONS_CHANNEL, JSONArray("""[{"price":100}]"""))
+            clock.advanceTimeBy(300, MILLISECONDS)
+            assertEquals(listOf(Order(101, 1.0)), service.boardView.value.board.asks)
+            assertEquals(101L, service.buyPrice.value)
+            assertEquals(MarketPrice(100.0), service.currentPrice.value)
+
+            service.limitVisible.value = false
+            client.setPublicFeedActive(false)
+            clock.triggerActions()
+            assertFalse(socket.connected())
+            assertFalse(delayedFallback.hasObservers())
+            service.pollStatus()
+            verify(api, times(1)).getBoard("FX_BTC_JPY")
+            assertEquals(MarketPrice(null), service.currentPrice.value)
+            assertEquals(0L, service.buyPrice.value)
+            assertEquals(Board(0.0, emptyList(), emptyList()), service.boardView.value.board)
+
+            client.setPublicFeedActive(true)
+            client.setPublicFeedActive(true)
+            resumedSocket.receive(Socket.EVENT_CONNECT)
+            staleListener.call(oldBoard)
+            resumedSocket.receive(deltas, delta)
+            service.limitVisible.value = true
+            assertTrue(service.boardView.value.board.asks.isEmpty())
+            clock.advanceTimeBy(300, MILLISECONDS)
+            assertEquals(listOf(deltas, snapshots, CRYPTO_CFD_EXECUTIONS_CHANNEL), resumedSocket.subscriptions)
+            assertEquals(0L, service.buyPrice.value)
+            assertTrue(service.boardView.value.board.asks.isEmpty())
+
+            resumedSocket.receive(snapshots, freshBoard)
+            resumedSocket.receive(deltas, delta)
+            clock.advanceTimeBy(300, MILLISECONDS)
+            assertEquals(109L, service.buyPrice.value)
+            assertEquals(listOf(Order(109, 1.0), Order(111, 1.0)), service.boardView.value.board.asks)
+        } finally {
+            service.dispose()
+            client.disconnect()
+            RxAndroidPlugins.reset()
+            RxJavaPlugins.reset()
+        }
+    }
+
+    @Test
     fun disconnectClearsPublicQuotesAndRestoresBoardFallbackWithoutPrivateCredentials() {
         val client = createClient()
         val api = mock<APIClientV1>()

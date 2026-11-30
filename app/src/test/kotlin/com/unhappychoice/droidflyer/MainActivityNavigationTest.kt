@@ -359,6 +359,48 @@ class MainActivityNavigationTest {
     }
 
     @Test
+    fun publicSocketFollowsTheAttachedStartedOrderScreen() {
+        RuntimeEnvironment.getApplication().getSharedPreferences("api_token", Context.MODE_PRIVATE).edit()
+            .putString("key", "legacy-key")
+            .putString("secret", "legacy-secret")
+            .apply()
+
+        Robolectric.buildActivity(MainActivity::class.java).setup().use { controller ->
+            val activity = controller.get()
+            background.triggerActions()
+            val privateSocket = DisconnectedSocket.connections.single()
+            assertTrue(privateSocket.hasListeners("child_order_events"))
+
+            activity.tapTab(R.id.orderIcon)
+            val firstPublic = DisconnectedSocket.connections.last()
+            assertTrue(firstPublic.hasListeners("lightning_board_FX_BTC_JPY"))
+            activity.tapTab(R.id.settingsIcon)
+            assertFalse(firstPublic.hasListeners("lightning_board_FX_BTC_JPY"))
+            assertTrue(privateSocket.hasListeners("child_order_events"))
+            assertEquals(2, DisconnectedSocket.connections.size)
+
+            activity.onBackPressed()
+            val secondPublic = DisconnectedSocket.connections.last()
+            assertNotSame(firstPublic, secondPublic)
+            assertTrue(secondPublic.hasListeners("lightning_board_FX_BTC_JPY"))
+            controller.pause().stop()
+            assertFalse(secondPublic.hasListeners("lightning_board_FX_BTC_JPY"))
+            assertTrue(privateSocket.hasListeners("child_order_events"))
+
+            controller.restart().resume()
+            val thirdPublic = DisconnectedSocket.connections.last()
+            assertNotSame(secondPublic, thirdPublic)
+            assertTrue(thirdPublic.hasListeners("lightning_board_FX_BTC_JPY"))
+            val connectionsBeforeChart = DisconnectedSocket.connections.size
+            activity.tapTab(R.id.chartIcon)
+            assertFalse(thirdPublic.hasListeners("lightning_board_FX_BTC_JPY"))
+            assertEquals(connectionsBeforeChart, DisconnectedSocket.connections.size)
+            assertTrue(privateSocket.hasListeners("child_order_events"))
+        }
+        assertFalse(DisconnectedSocket.connections.first().hasListeners("child_order_events"))
+    }
+
+    @Test
     fun recreationReplacesTheRealtimeClientAndDetachesItsSocketListeners() {
         RuntimeEnvironment.getApplication().getSharedPreferences("api_token", Context.MODE_PRIVATE).edit()
             .putString("key", "legacy-key")
@@ -366,6 +408,7 @@ class MainActivityNavigationTest {
             .apply()
 
         Robolectric.buildActivity(MainActivity::class.java).setup().use { controller ->
+            controller.get().tapTab(R.id.orderIcon)
             val oldClient = controller.get().module.direct.instance<RealtimeClient>()
             background.triggerActions()
             val (oldPublic, oldPrivate) = DisconnectedSocket.connections
@@ -379,9 +422,9 @@ class MainActivityNavigationTest {
             assertNotSame(oldClient, newClient)
             assertFalse(oldPublic.hasListeners("lightning_board_FX_BTC_JPY"))
             assertFalse(oldPrivate.hasListeners("child_order_events"))
-            val (newPublic, newPrivate) = DisconnectedSocket.connections.drop(2)
-            assertTrue(newPublic.hasListeners("lightning_board_FX_BTC_JPY"))
-            assertTrue(newPrivate.hasListeners("child_order_events"))
+            val newSockets = DisconnectedSocket.connections.drop(2)
+            assertTrue(newSockets.single { it.hasListeners("lightning_board_FX_BTC_JPY") } !== oldPublic)
+            assertTrue(newSockets.single { it.hasListeners("child_order_events") } !== oldPrivate)
         }
     }
 
@@ -531,6 +574,7 @@ class MainActivityNavigationTest {
 
         try {
             Robolectric.buildActivity(MainActivity::class.java).setup().use { controller ->
+                controller.get().tapTab(R.id.orderIcon)
                 val oldClient = controller.get().module.direct.instance<RealtimeClient>()
                 val oldSocket = DisconnectedSocket.connections.single()
                 val save = executor.submit {

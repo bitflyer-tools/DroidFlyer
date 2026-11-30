@@ -24,5 +24,3 @@ data class ParentOrderParameter(
     val conditionType: String,
     val triggerPrice: Long
 )
-
-data class ParentOrderAcceptance(val parentOrderAcceptanceId: String?)

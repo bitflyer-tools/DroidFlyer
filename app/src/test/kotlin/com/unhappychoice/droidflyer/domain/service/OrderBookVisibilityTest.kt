@@ -67,7 +67,7 @@ class OrderBookVisibilityTest {
     }
 
     @Test
-    fun hiddenLimitSkipsSnapshotsButQuotesTrackDeltasAndDisconnects() {
+    fun hiddenLimitClearsOnDisconnectAndRestoresGroupedDepthFromAFreshSnapshot() {
         val bids = (1L..1000L).map { Order(it, 1.0) }
         val asks = (2000L downTo 1001L).map { Order(it, 1.0) }
         send(Board(1000.5, bids, asks), BoardSource.SNAPSHOT)
@@ -78,20 +78,24 @@ class OrderBookVisibilityTest {
         scheduler.advanceTimeBy(600, MILLISECONDS)
         events.assertValueCount(1)
 
-        updates.onNext(BoardUpdate(Board(0.0, emptyList(), emptyList()), BoardSource.DISCONNECT))
+        val emptyView = OrderBookEvent.View(Board(0.0, emptyList(), emptyList()))
+        updates.onNext(BoardUpdate.disconnected())
         scheduler.triggerActions()
-        events.assertValues(OrderBookEvent.Quotes(1001, 1000), OrderBookEvent.Quotes(0, 0))
+        events.assertValues(OrderBookEvent.Quotes(1001, 1000), OrderBookEvent.Quotes(0, 0), emptyView)
 
+        groupingSizes.onNext(10L)
         visibility.onNext(true)
         scheduler.triggerActions()
-        events.assertValueCount(3)
-        events.assertValueAt(2, OrderBookEvent.View(Board(0.0, emptyList(), emptyList())))
+        events.assertValueCount(4)
+        events.assertValueAt(3, emptyView.copy(groupingSize = 10L))
 
-        send(Board(0.0, listOf(Order(5, 1.0)), listOf(Order(10, 1.0))), BoardSource.SNAPSHOT)
+        val freshBids = (3000L downTo 2401L).map { Order(it, 2.0) }
+        val freshAsks = (3001L..3600L).map { Order(it, 2.0) }
+        send(Board(3000.5, freshBids, freshAsks), BoardSource.SNAPSHOT)
         scheduler.advanceTimeBy(300, MILLISECONDS)
-        events.assertValueCount(5)
-        events.assertValueAt(3, OrderBookEvent.Quotes(10, 5))
-        events.assertValueAt(4, OrderBookEvent.View(Board(0.0, listOf(Order(5, 1.0)), listOf(Order(10, 1.0)))))
+        events.assertValueCount(6)
+        events.assertValueAt(4, OrderBookEvent.Quotes(3001, 3000))
+        events.assertValueAt(5, OrderBookEvent.View(Board(3000.5, freshBids.take(491), freshAsks.take(500)), 10L))
     }
 
     @Test

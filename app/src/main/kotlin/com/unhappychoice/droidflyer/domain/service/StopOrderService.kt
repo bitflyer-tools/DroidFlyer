@@ -292,7 +292,7 @@ internal class StopOrderService(
         return Observable.defer {
             if (current.ended.hasComplete() || !dispatchClaimed.compareAndSet(false, true)) Observable.empty()
             else client.sendParentOrder(SendParentOrderRequest(order))
-        }.map { response -> requireNotNull(response.parentOrderAcceptanceId?.takeIf(String::isNotBlank)) }
+        }.map { response -> response.parentOrderAcceptanceId }
             .map { SubmissionOutcome(Result.success(it)) }
             .onErrorReturn { error ->
                 val failure = if (error is HttpException && error.code() in 400..499 && error.code() != 408) {

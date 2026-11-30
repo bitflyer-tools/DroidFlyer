@@ -97,18 +97,16 @@ internal fun observeOrderBook(
 
             Observable.merge<OrderBookEvent>(
                 applied.map { book.quotes() }.distinctUntilChanged(),
+                applied.filter { it.source == BoardSource.DISCONNECT }
+                    .map { book.view(groupingSize) },
                 // The first display setting initializes sampling. Later visible changes rebuild immediately.
                 display.doOnNext { groupingSize = it.groupingSize }.skip(1).filter { it.visible }
                     .map { book.view(groupingSize) },
                 visibility.switchMap { isVisible ->
                     if (!isVisible) return@switchMap Observable.empty<OrderBookEvent>()
-                    Observable.merge(
-                        applied.filter { it.source == BoardSource.DISCONNECT }
-                            .map { book.view(groupingSize) },
-                        applied.filter { it.source != BoardSource.DISCONNECT }
-                            .sample(300, TimeUnit.MILLISECONDS, serialScheduler, true)
-                            .map { book.view(groupingSize) }
-                    )
+                    applied.filter { it.source != BoardSource.DISCONNECT }
+                        .sample(300, TimeUnit.MILLISECONDS, serialScheduler, true)
+                        .map { book.view(groupingSize) }
                 }
             )
         }
