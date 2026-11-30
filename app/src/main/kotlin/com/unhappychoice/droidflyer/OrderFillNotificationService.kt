@@ -35,6 +35,7 @@ import java.util.concurrent.TimeoutException
 /** Watches for order outcomes while the account has open Crypto CFD orders. */
 class OrderFillNotificationService : Service() {
     private var session: RealtimeSession? = null
+    private var orderStatusClient: OrderStatusClient? = null
     private var orderChecks: Disposable? = null
     private var parentAccessWarningShown = false
     private var latestStartId = 0
@@ -85,6 +86,8 @@ class OrderFillNotificationService : Service() {
     private fun clearMonitoring() {
         orderChecks?.dispose()
         orderChecks = null
+        orderStatusClient?.close()
+        orderStatusClient = null
         session?.close()
         session = null
         parentAccessWarningShown = false
@@ -94,6 +97,10 @@ class OrderFillNotificationService : Service() {
     private fun watchOpenOrders(app: DroidFlyerApplication) {
         val realtime = sessionFactory(app)
         session = realtime
+        val statusClient = OrderStatusClient(app.tokenPreference) { snapshot ->
+            app.module.direct.instance<APIClient>().monitoringStatusClient(snapshot)
+        }
+        orderStatusClient = statusClient
         realtime.notifyOrderOutcomes {
             if (it.productCode == PRODUCT_CODE) {
                 notifyOutcome(terminationMessage(it.eventType, it.productCode) ?: executionMessage(it))
@@ -112,7 +119,7 @@ class OrderFillNotificationService : Service() {
             .distinctUntilChanged { it.value }
             .doOnNext { updateMonitoringStatus(app, it.value) }
             .switchMap { availability ->
-                if (availability.value) checkUntilIdle(app, availability)
+                if (availability.value) checkUntilIdle(app, availability, statusClient)
                 else waitForConnection()
             }
             .filter { it }
@@ -131,8 +138,15 @@ class OrderFillNotificationService : Service() {
             .mergeWith(timeout)
     }
 
-    private fun checkUntilIdle(app: DroidFlyerApplication, availability: PrivateEvent<Boolean>): Observable<Boolean> =
-        Observable.defer { openOrdersCheck(app) }
+    private fun checkUntilIdle(
+        app: DroidFlyerApplication,
+        availability: PrivateEvent<Boolean>,
+        statusClient: OrderStatusClient
+    ): Observable<Boolean> =
+        Observable.defer {
+            openOrdersCheck?.invoke(app) ?: statusClient.get()?.let(::checkOrderStatus)
+                ?: Observable.just(OrderStatus.EMPTY)
+        }
             .subscribeOn(Schedulers.io())
             .map { Result.success(it) }
             .onErrorReturn { Result.failure(it) }
@@ -260,18 +274,11 @@ class OrderFillNotificationService : Service() {
         /** Overridable by tests so they can supply a [RealtimeSession] backed by a fake socket. */
         internal var sessionFactory: (DroidFlyerApplication) -> RealtimeSession = ::defaultSession
 
-        internal var openOrdersCheck: (DroidFlyerApplication) -> Observable<OrderStatus> = ::checkOrderStatus
+        internal var openOrdersCheck: ((DroidFlyerApplication) -> Observable<OrderStatus>)? = null
 
         private fun defaultSession(application: DroidFlyerApplication): RealtimeSession {
             val client = RealtimeClient(application.module.direct.instance(), application.tokenPreference, publicFeed = false)
             return RealtimeSession(client)
-        }
-
-        private fun checkOrderStatus(app: DroidFlyerApplication): Observable<OrderStatus> {
-            val account = app.tokenPreference.readSnapshot()
-            val api = app.module.direct.instance<APIClient>().privateStatusClient(account)
-                ?: return Observable.just(OrderStatus.EMPTY)
-            return checkOrderStatus(api)
         }
 
         internal fun checkOrderStatus(api: APIClientV1): Observable<OrderStatus> {
