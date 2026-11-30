@@ -23,12 +23,25 @@ DroidFlyer is a Kotlin Android app in the `app` Gradle module. See the
 
 ## Trace an order book update
 
-1. Start in `CurrentStatusService`. It fetches the Crypto CFD order book over
-   REST and applies snapshots and deltas from `RealtimeClient`. Each snapshot
-   replaces the book, and each delta merges into the current book.
+1. Start in `CurrentStatusService`. It combines Crypto CFD snapshots and
+   deltas from `RealtimeClient` with REST snapshots. REST fallback is
+   enabled at startup and after each disconnect until a realtime snapshot
+   arrives.
+   [OrderBook.kt](../app/src/main/kotlin/com/unhappychoice/droidflyer/domain/service/OrderBook.kt)
+   discards deltas until a REST or realtime snapshot initializes the
+   book. A realtime snapshot replaces the book and makes pending REST
+   snapshots obsolete. A disconnect clears the book.
 2. [LimitOrderView](../app/src/main/kotlin/com/unhappychoice/droidflyer/presentation/view/LimitOrderView.kt)
-   observes the shared book and the presenter's price grouping size. It passes
-   the resulting ask and bid rows to the adapters.
+   observes the shared book and the presenter's price grouping size. The
+   service continues to update best bid and ask prices while the Limit tab
+   is hidden. It samples ordinary book updates for display every 300 ms
+   while the tab is visible. It publishes the current book immediately
+   when the Limit tab becomes visible again and publishes the cleared
+   book immediately if the connection drops while the tab is visible.
+   The view uses those snapshots to pass grouped ask and bid rows to the
+   adapters.
 3. Read [BoardUpdatesTest](../app/src/test/kotlin/com/unhappychoice/droidflyer/domain/service/BoardUpdatesTest.kt)
-   and [LimitOrderRowsTest](../app/src/test/kotlin/com/unhappychoice/droidflyer/presentation/view/LimitOrderRowsTest.kt)
-   for examples of book updates and price grouping.
+   and [OrderBookVisibilityTest](../app/src/test/kotlin/com/unhappychoice/droidflyer/domain/service/OrderBookVisibilityTest.kt)
+   for examples of book updates and visibility behavior. See
+   [LimitOrderRowsTest](../app/src/test/kotlin/com/unhappychoice/droidflyer/presentation/view/LimitOrderRowsTest.kt)
+   for examples of price grouping.

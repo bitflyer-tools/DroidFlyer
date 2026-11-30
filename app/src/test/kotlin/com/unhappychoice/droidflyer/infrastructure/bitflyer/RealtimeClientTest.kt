@@ -938,7 +938,7 @@ class RealtimeClientTest {
             socket.receive(snapshots, oldBoard)
             socket.receive(CRYPTO_CFD_EXECUTIONS_CHANNEL, JSONArray("""[{"price":100}]"""))
             clock.advanceTimeBy(300, MILLISECONDS)
-            assertEquals(listOf(Order(101, 1.0)), service.board.value.asks)
+            assertEquals(listOf(Order(101, 1.0)), service.boardView.value.board.asks)
             assertEquals(101L, service.buyPrice.value)
             assertEquals(MarketPrice(100.0), service.currentPrice.value)
 
@@ -951,7 +951,7 @@ class RealtimeClientTest {
             verify(api, times(1)).getBoard("FX_BTC_JPY")
             assertEquals(MarketPrice(null), service.currentPrice.value)
             assertEquals(0L, service.buyPrice.value)
-            assertEquals(Board(0.0, emptyList(), emptyList()), service.board.value)
+            assertEquals(Board(0.0, emptyList(), emptyList()), service.boardView.value.board)
 
             client.setPublicFeedActive(true)
             client.setPublicFeedActive(true)
@@ -959,17 +959,17 @@ class RealtimeClientTest {
             staleListener.call(oldBoard)
             resumedSocket.receive(deltas, delta)
             service.limitVisible.value = true
-            assertTrue(service.board.value.asks.isEmpty())
+            assertTrue(service.boardView.value.board.asks.isEmpty())
             clock.advanceTimeBy(300, MILLISECONDS)
             assertEquals(listOf(deltas, snapshots, CRYPTO_CFD_EXECUTIONS_CHANNEL), resumedSocket.subscriptions)
             assertEquals(0L, service.buyPrice.value)
-            assertTrue(service.board.value.asks.isEmpty())
+            assertTrue(service.boardView.value.board.asks.isEmpty())
 
             resumedSocket.receive(snapshots, freshBoard)
             resumedSocket.receive(deltas, delta)
             clock.advanceTimeBy(300, MILLISECONDS)
             assertEquals(109L, service.buyPrice.value)
-            assertEquals(listOf(Order(109, 1.0), Order(111, 1.0)), service.board.value.asks)
+            assertEquals(listOf(Order(109, 1.0), Order(111, 1.0)), service.boardView.value.board.asks)
         } finally {
             service.dispose()
             client.disconnect()
@@ -1002,18 +1002,18 @@ class RealtimeClientTest {
             assertEquals(MarketPrice(10_000_000.0), service.currentPrice.value)
             assertEquals(10_000_000L, service.buyPrice.value)
             assertEquals(9_980_000L, service.sellPrice.value)
-            assertEquals(listOf(Order(10_000_000, 1.0)), service.board.value.asks)
+            assertEquals(listOf(Order(10_000_000, 1.0)), service.boardView.value.board.asks)
 
             socket.receive(Socket.EVENT_DISCONNECT)
             clock.triggerActions()
             assertEquals(MarketPrice(null), service.currentPrice.value)
             assertEquals(0L, service.buyPrice.value)
             assertEquals(0L, service.sellPrice.value)
-            assertEquals(Board(0.0, emptyList(), emptyList()), service.board.value)
+            assertEquals(Board(0.0, emptyList(), emptyList()), service.boardView.value.board)
 
             service.pollStatus()
             clock.advanceTimeBy(300, MILLISECONDS)
-            assertEquals(fallback, service.board.value)
+            assertEquals(fallback, service.boardView.value.board)
             assertEquals(10_100_000L, service.buyPrice.value)
             assertEquals(10_000_000L, service.sellPrice.value)
 
@@ -1029,7 +1029,7 @@ class RealtimeClientTest {
             clock.advanceTimeBy(300, MILLISECONDS)
             assertEquals(10_200_000L, service.buyPrice.value)
             assertEquals(10_100_000L, service.sellPrice.value)
-            assertEquals(listOf(Order(10_200_000, 1.0)), service.board.value.asks)
+            assertEquals(listOf(Order(10_200_000, 1.0)), service.boardView.value.board.asks)
         } finally {
             service.dispose()
             client.disconnect()
