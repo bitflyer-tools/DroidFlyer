@@ -12,7 +12,7 @@ internal class MonitoringStatusClient(private val api: APIClient) {
         cached?.takeIf { it.generation == preference.realtimeGeneration }?.let { return it.client }
 
         val snapshot = preference.readRealtimeSnapshot()
-        val client = api.monitoringStatusClient(snapshot)
+        val client = api.monitoringStatusClient(snapshot) ?: return null
         cached = CachedClient(snapshot.generation, client)
         return client
     }
@@ -29,5 +29,5 @@ internal class MonitoringStatusClient(private val api: APIClient) {
         if (cached?.generation != preference.realtimeGeneration) cached = null
     }
 
-    private data class CachedClient(val generation: Long, val client: APIClientV1?)
+    private data class CachedClient(val generation: Long, val client: APIClientV1)
 }

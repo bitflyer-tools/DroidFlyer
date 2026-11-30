@@ -1,6 +1,8 @@
 package com.unhappychoice.droidflyer.infrastructure.bitflyer.http
 
 import com.google.gson.Gson
+import com.unhappychoice.droidflyer.OrderFillNotificationService
+import com.unhappychoice.droidflyer.OrderFillNotificationService.OrderStatus
 import com.unhappychoice.droidflyer.infrastructure.preference.APICredentialCipher
 import com.unhappychoice.droidflyer.infrastructure.preference.APICredentials
 import com.unhappychoice.droidflyer.infrastructure.preference.APITokenPreference
@@ -50,6 +52,38 @@ class MonitoringStatusClientTest {
             assertEquals(3, decryptions)
         } finally {
             monitoring.close()
+        }
+    }
+
+    @Test
+    fun findsActiveOrdersOnTheNextCheckAfterTransientDecryptionFailure() {
+        var decryptions = 0
+        val cipher = APICredentialCipher { create ->
+            if (!create && ++decryptions == 1) throw IOException("Temporary credential read failure")
+            testCredentialKey
+        }
+        val preference = APITokenPreference(RuntimeEnvironment.getApplication(), cipher)
+        preference.save(APICredentials("key", "secret"))
+        val generation = preference.realtimeGeneration
+
+        MockWebServer().use { origin ->
+            origin.start()
+            val api = APIClient(Gson(), preference, OkHttpClient(), origin.url("/v1/").toString())
+            val monitoring = MonitoringStatusClient(api)
+            try {
+                assertNull(monitoring.get())
+                origin.enqueue(MockResponse.Builder().body("[{}]").build())
+                origin.enqueue(MockResponse.Builder().body("[]").build())
+
+                val recovered = checkNotNull(monitoring.get())
+                OrderFillNotificationService.checkOrderStatus(recovered).test()
+                    .awaitDone(5, TimeUnit.SECONDS).assertResult(OrderStatus.ACTIVE)
+                assertSame(recovered, monitoring.get())
+                assertEquals(generation, preference.realtimeGeneration)
+                assertEquals(2, decryptions)
+            } finally {
+                monitoring.close()
+            }
         }
     }
 
