@@ -18,8 +18,8 @@ import androidx.core.content.ContextCompat
 import com.unhappychoice.droidflyer.extension.androidMainThreadScheduler
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.PrivateEvent
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.RealtimeClient
-import com.unhappychoice.droidflyer.infrastructure.bitflyer.http.APIClient
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.http.APIClientV1
+import com.unhappychoice.droidflyer.infrastructure.bitflyer.http.MonitoringStatusClient
 import com.unhappychoice.droidflyer.presentation.executionMessage
 import io.reactivex.rxjava3.core.Observable
 import io.reactivex.rxjava3.disposables.Disposable
@@ -35,6 +35,7 @@ import java.util.concurrent.atomic.AtomicInteger
 /** Watches for order outcomes while the account has open Crypto CFD orders. */
 class OrderFillNotificationService : Service() {
     private var session: RealtimeSession? = null
+    private var statusClient: MonitoringStatusClient? = null
     private var orderChecks: Disposable? = null
     private var parentAccessWarningShown = false
     private var latestStartId = 0
@@ -85,6 +86,8 @@ class OrderFillNotificationService : Service() {
     private fun clearMonitoring() {
         orderChecks?.dispose()
         orderChecks = null
+        statusClient?.close()
+        statusClient = null
         session?.close()
         session = null
         parentAccessWarningShown = false
@@ -94,6 +97,8 @@ class OrderFillNotificationService : Service() {
     private fun watchOpenOrders(app: DroidFlyerApplication) {
         val realtime = sessionFactory(app)
         session = realtime
+        val accountClient = MonitoringStatusClient(app.module.direct.instance())
+        statusClient = accountClient
         realtime.notifyOrderOutcomes {
             if (it.productCode == PRODUCT_CODE) {
                 notifyOutcome(terminationMessage(it.eventType, it.productCode) ?: executionMessage(it))
@@ -112,7 +117,7 @@ class OrderFillNotificationService : Service() {
             .distinctUntilChanged { it.value }
             .doOnNext { updateMonitoringStatus(app, it.value) }
             .switchMap { availability ->
-                if (availability.value) checkUntilIdle(app, availability)
+                if (availability.value) checkUntilIdle(accountClient, availability)
                 else waitForConnection()
             }
             .filter { it }
@@ -131,8 +136,14 @@ class OrderFillNotificationService : Service() {
             .mergeWith(timeout)
     }
 
-    private fun checkUntilIdle(app: DroidFlyerApplication, availability: PrivateEvent<Boolean>): Observable<Boolean> =
-        Observable.defer { openOrdersCheck(app) }
+    private fun checkUntilIdle(
+        accountClient: MonitoringStatusClient,
+        availability: PrivateEvent<Boolean>
+    ): Observable<Boolean> =
+        Observable.defer {
+            openOrdersCheck?.invoke() ?: accountClient.get()?.let(::checkOrderStatus)
+                ?: Observable.just(OrderStatus.EMPTY)
+        }
             .subscribeOn(Schedulers.io())
             .map { Result.success(it) }
             .onErrorReturn { Result.failure(it) }
@@ -259,18 +270,11 @@ class OrderFillNotificationService : Service() {
         /** Overridable by tests so they can supply a [RealtimeSession] backed by a fake socket. */
         internal var sessionFactory: (DroidFlyerApplication) -> RealtimeSession = ::defaultSession
 
-        internal var openOrdersCheck: (DroidFlyerApplication) -> Observable<OrderStatus> = ::checkOrderStatus
+        internal var openOrdersCheck: (() -> Observable<OrderStatus>)? = null
 
         private fun defaultSession(application: DroidFlyerApplication): RealtimeSession {
             val client = RealtimeClient(application.module.direct.instance(), application.tokenPreference, publicFeed = false)
             return RealtimeSession(client)
-        }
-
-        private fun checkOrderStatus(app: DroidFlyerApplication): Observable<OrderStatus> {
-            val account = app.tokenPreference.readSnapshot()
-            val api = app.module.direct.instance<APIClient>().privateStatusClient(account)
-                ?: return Observable.just(OrderStatus.EMPTY)
-            return checkOrderStatus(api)
         }
 
         internal fun checkOrderStatus(api: APIClientV1): Observable<OrderStatus> {
