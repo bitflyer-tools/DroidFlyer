@@ -22,18 +22,23 @@ import java.lang.reflect.Type
 class RealtimeClient internal constructor(
     val gson: Gson,
     val preference: APITokenPreference,
-    private val socket: Socket,
-    private val publicFeed: Boolean = true,
+    socket: Socket?,
+    publicFeed: Boolean = true,
+    startPrivate: Boolean = publicFeed,
+    private val createPublicSocket: () -> Socket = ::newRealtimeSocket,
     private val createPrivateSocket: () -> Socket
 ) {
     constructor(gson: Gson, preference: APITokenPreference) : this(gson, preference, publicFeed = true)
 
-    internal constructor(gson: Gson, preference: APITokenPreference, publicFeed: Boolean) : this(
+    internal constructor(
+        gson: Gson, preference: APITokenPreference, publicFeed: Boolean, startPrivate: Boolean = publicFeed
+    ) : this(
         gson,
         preference,
-        newRealtimeSocket(),
+        null,
         publicFeed,
-        ::newRealtimeSocket
+        startPrivate,
+        createPrivateSocket = ::newRealtimeSocket
     )
 
     val board: PublishSubject<Board> = PublishSubject.create<Board>()
@@ -61,20 +66,12 @@ class RealtimeClient internal constructor(
     @Volatile private var disconnected = false
     private val executionsType = object : TypeToken<List<Execution>>() {}.type
 
+    @Volatile private var publicSocket: Socket? = null
+    internal val isPublicFeedActive: Boolean get() = publicSocket != null
+
     init {
-        socket.on(Socket.EVENT_CONNECT) {
-            publicChannels.forEach { channel -> socket.emit("subscribe", channel) }
-        }
-        publicChannels.forEach { channel ->
-            socket.on(channel) { events -> events.forEach { publishEvent(channel, it) } }
-        }
-        socket.on(Socket.EVENT_DISCONNECT) {
-            synchronized(accountLock) {
-                if (!disconnected) publicDisconnects.onNext(Unit)
-            }
-        }
-        if (publicFeed) {
-            socket.connect()
+        if (publicFeed) connectPublicFeed(socket ?: createPublicSocket())
+        if (startPrivate) {
             authenticationWorker.schedule {
                 synchronized(credentialLock) {
                     val needsAccount = synchronized(accountLock) { !disconnected && account == null }
@@ -82,6 +79,41 @@ class RealtimeClient internal constructor(
                 }
             }
         }
+    }
+
+    internal fun setPublicFeedActive(active: Boolean): Unit = synchronized(accountLock) {
+        if (disconnected || active == isPublicFeedActive) return@synchronized
+        if (active) connectPublicFeed(createPublicSocket()) else closePublicFeed()
+    }
+
+    private fun connectPublicFeed(socket: Socket) {
+        publicSocket = socket
+        socket.on(Socket.EVENT_CONNECT) {
+            synchronized(accountLock) {
+                if (publicSocket === socket) publicChannels.forEach { socket.emit("subscribe", it) }
+            }
+        }
+        publicChannels.forEach { channel ->
+            socket.on(channel) { events ->
+                synchronized(accountLock) {
+                    if (publicSocket === socket) events.forEach { publishEvent(channel, it) }
+                }
+            }
+        }
+        socket.on(Socket.EVENT_DISCONNECT) {
+            synchronized(accountLock) {
+                if (publicSocket === socket) publicDisconnects.onNext(Unit)
+            }
+        }
+        socket.connect()
+    }
+
+    private fun closePublicFeed() {
+        val socket = publicSocket ?: return
+        publicSocket = null
+        socket.off()
+        socket.disconnect()
+        publicDisconnects.onNext(Unit)
     }
 
     internal fun updateAccount(save: () -> Unit) = synchronized(credentialLock) {
@@ -101,10 +133,8 @@ class RealtimeClient internal constructor(
         if (disconnected) return@synchronized
         disconnected = true
         authenticationWorker.dispose()
-        publicDisconnects.onNext(Unit)
+        closePublicFeed()
         closeAccount()
-        socket.off()
-        socket.disconnect()
     }
 
     private fun connectSavedAccount() {
@@ -132,8 +162,7 @@ class RealtimeClient internal constructor(
         account = null
     }
 
-    private fun publishEvent(channel: String, event: Any?): Unit = synchronized(accountLock) {
-        if (disconnected) return@synchronized
+    private fun publishEvent(channel: String, event: Any?) {
         when (event) {
             is JSONObject -> publish(channel, event.toString())
             is JSONArray -> publish(channel, event.toString())
