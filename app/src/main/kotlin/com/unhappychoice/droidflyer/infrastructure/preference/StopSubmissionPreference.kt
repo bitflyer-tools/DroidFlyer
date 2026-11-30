@@ -14,7 +14,7 @@ internal class StopSubmissionPreference(context: Context) {
     fun forApiKey(apiKey: String): StopSubmissionGuard {
         val key = MessageDigest.getInstance("SHA-256").digest(apiKey.toByteArray())
             .joinToString("") { "%02x".format(it) }
-        val changes = synchronized(lock) {
+        val changes = synchronized(states) {
             states.getOrPut(preferences) { mutableMapOf() }.getOrPut(key) {
                 BehaviorSubject.createDefault(preferences.getString(key, null) != null).toSerialized()
             }
@@ -22,9 +22,8 @@ internal class StopSubmissionPreference(context: Context) {
         return object : StopSubmissionGuard {
             override val hasPendingSubmission = changes.hide()
 
-            override fun pending(): String? = synchronized(lock) {
-                preferences.getString(key, null)
-            }
+            // Keep reads independent of the lock held during disk writes.
+            override fun pending(): String? = preferences.getString(key, null)
 
             override fun reserve(id: String): Boolean = synchronized(lock) {
                 if (pending() != null) return@synchronized false
