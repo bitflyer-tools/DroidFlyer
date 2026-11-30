@@ -27,13 +27,20 @@ class APIClient internal constructor(
 
     fun client(): APIClientV1 = defaultClient
 
-    fun client(credentials: APICredentials): APIClientV1 = createClient(credentials)
+    fun client(credentials: APICredentials): APIClientV1 = client(credentials, preference.credentialsGeneration)
 
     internal fun client(credentials: APICredentials, generation: Long): APIClientV1 =
-        createClient(credentials, generation)
+        createClient(credentials) { generation == preference.credentialsGeneration }
 
     internal fun privateStatusClient(snapshot: APITokenPreference.Snapshot): APIClientV1? =
         snapshot.credentials.takeIf { it.isConfigured }?.let { client(it, snapshot.generation) }
+
+    internal fun monitoringStatusClient(snapshot: APITokenPreference.Snapshot): APIClientV1? {
+        val generation = snapshot.generation
+        return snapshot.credentials.takeIf { it.isConfigured }?.let { credentials ->
+            createClient(credentials) { generation == preference.realtimeGeneration }
+        }
+    }
 
     private val okHttp = transport.newBuilder()
         .followRedirects(false)
@@ -51,11 +58,11 @@ class APIClient internal constructor(
 
     private val defaultClient by lazy { createClient(null) }
 
-    private fun authenticatedTransport(credentials: APICredentials?, generation: Long): OkHttpClient =
+    private fun authenticatedTransport(credentials: APICredentials?, isCurrent: () -> Boolean): OkHttpClient =
         okHttp.newBuilder()
             .apply {
                 interceptors().add(0, Interceptor { chain ->
-                    if (credentials != null && generation != preference.credentialsGeneration) {
+                    if (!isCurrent()) {
                         throw IOException("bitFlyer account credentials were unlinked or replaced")
                     }
                     chain.proceed(authenticatedRequest(chain.request(), credentials))
@@ -82,9 +89,9 @@ class APIClient internal constructor(
 
     private fun createClient(
         credentials: APICredentials?,
-        generation: Long = preference.credentialsGeneration
+        isCurrent: () -> Boolean = { true }
     ): APIClientV1 = Retrofit.Builder()
-        .client(authenticatedTransport(credentials, generation))
+        .client(authenticatedTransport(credentials, isCurrent))
         .baseUrl(baseUrl)
         .addConverterFactory(OrderRequestBodyConverterFactory())
         .addConverterFactory(GsonConverterFactory.create(gson))
