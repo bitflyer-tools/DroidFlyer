@@ -49,7 +49,7 @@ def coverageToolVersion = '0.8.16'
 
 android {
     compileSdk 37
-    namespace 'com.unhappychoice.droidflyer'
+    namespace = 'com.unhappychoice.droidflyer'
 
     testCoverage {
         jacocoVersion = coverageToolVersion
@@ -76,12 +76,12 @@ android {
         debug {
             minifyEnabled false
             debuggable true
-            testCoverageEnabled true
+            testCoverageEnabled = true
         }
         release {
             minifyEnabled false
             debuggable false
-            testCoverageEnabled false
+            testCoverageEnabled = false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
             if (releaseKeystore != null) {
                 signingConfig signingConfigs.release
@@ -89,8 +89,8 @@ android {
         }
     }
     buildFeatures {
-        buildConfig true
-        viewBinding true
+        buildConfig = true
+        viewBinding = true
     }
     defaultConfig {
         applicationId "com.unhappychoice.droidflyer"
@@ -101,7 +101,7 @@ android {
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
     lint {
-        abortOnError false
+        abortOnError = false
         disable 'DuplicatePlatformClasses'
     }
     sourceSets {

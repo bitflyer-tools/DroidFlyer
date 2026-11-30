@@ -13,6 +13,7 @@ import androidx.viewpager.widget.PagerAdapter
 import androidx.viewpager.widget.ViewPager
 import com.unhappychoice.droidflyer.R
 import com.unhappychoice.droidflyer.domain.service.CurrentStatusService
+import com.unhappychoice.droidflyer.domain.service.OrderBookEvent
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.http.APIClientV1
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.http.request.SendChildOrderRequest
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.model.Board
@@ -91,7 +92,7 @@ class LimitOrderViewTest {
     @Test
     fun publicRowsRemainReadableAndEnableOrderEntryWhenCredentialsAreSaved() {
         status.switchAccount(null)
-        status.board.value = Board(150.0, listOf(Order(100, 1.0)), listOf(Order(200, 2.0)))
+        status.boardView.value = OrderBookEvent.View(Board(150.0, listOf(Order(100, 1.0)), listOf(Order(200, 2.0))))
         RxJavaPlugins.setComputationSchedulerHandler { Schedulers.trampoline() }
 
         withLimitView(inPager = true) { view ->
