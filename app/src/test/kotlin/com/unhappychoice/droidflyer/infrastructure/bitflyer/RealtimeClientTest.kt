@@ -408,6 +408,7 @@ class RealtimeClientTest {
                 states.forEach { it.assertValues(false, true) }
                 assertFalse(second.submit(secondConfirmation) { error("Submitted before recovery") })
                 assertTrue(recover())
+                scheduler.triggerActions()
             } else {
                 assertNull(second.confirmSubmissionRecovery())
                 assertFalse(recover())
@@ -452,6 +453,7 @@ class RealtimeClientTest {
             scheduler.triggerActions()
             verify(api).sendParentOrder(any())
             assertTrue(checkNotNull(restarted.confirmSubmissionRecovery()).invoke())
+            scheduler.triggerActions()
             assertFalse(restarted.reconcilingSubmission.value)
             whenever(api.sendParentOrder(any())).thenReturn(Observable.just(ParentOrderAcceptance("accepted")))
             assertTrue(restarted.submit(restarted.confirmation(order)) { assertEquals("accepted", it.getOrThrow()) })
