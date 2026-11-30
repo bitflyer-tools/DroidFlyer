@@ -35,6 +35,12 @@ class APIClient internal constructor(
     internal fun privateStatusClient(snapshot: APITokenPreference.Snapshot): APIClientV1? =
         snapshot.credentials.takeIf { it.isConfigured }?.let { client(it, snapshot.generation) }
 
+    /** Tracks direct credential saves as well as validated replacements and unlinks. */
+    internal fun monitoringStatusClient(snapshot: APITokenPreference.Snapshot): APIClientV1? =
+        snapshot.credentials.takeIf { it.isConfigured }?.let {
+            createClient(it, snapshot.generation) { preference.realtimeGeneration }
+        }
+
     private val okHttp = transport.newBuilder()
         .followRedirects(false)
         .apply {
@@ -51,11 +57,15 @@ class APIClient internal constructor(
 
     private val defaultClient by lazy { createClient(null) }
 
-    private fun authenticatedTransport(credentials: APICredentials?, generation: Long): OkHttpClient =
+    private fun authenticatedTransport(
+        credentials: APICredentials?,
+        generation: Long,
+        currentGeneration: () -> Long
+    ): OkHttpClient =
         okHttp.newBuilder()
             .apply {
                 interceptors().add(0, Interceptor { chain ->
-                    if (credentials != null && generation != preference.credentialsGeneration) {
+                    if (credentials != null && generation != currentGeneration()) {
                         throw IOException("bitFlyer account credentials were unlinked or replaced")
                     }
                     chain.proceed(authenticatedRequest(chain.request(), credentials))
@@ -82,9 +92,10 @@ class APIClient internal constructor(
 
     private fun createClient(
         credentials: APICredentials?,
-        generation: Long = preference.credentialsGeneration
+        generation: Long = preference.credentialsGeneration,
+        currentGeneration: () -> Long = { preference.credentialsGeneration }
     ): APIClientV1 = Retrofit.Builder()
-        .client(authenticatedTransport(credentials, generation))
+        .client(authenticatedTransport(credentials, generation, currentGeneration))
         .baseUrl(baseUrl)
         .addConverterFactory(OrderRequestBodyConverterFactory())
         .addConverterFactory(GsonConverterFactory.create(gson))
