@@ -248,7 +248,7 @@ class CurrentStatusServiceTest {
         responses.onNext(initialBook)
         scheduler.triggerActions()
         assertEquals(100L, service.buyPrice.value)
-        assertEquals(emptyList<Order>(), service.board.value.asks)
+        assertEquals(emptyList<Order>(), service.boardView.value.board.asks)
 
         scheduler.advanceTimeBy(300, MILLISECONDS)
         assertBook(initialBook, 100)
@@ -581,7 +581,7 @@ class CurrentStatusServiceTest {
     }
 
     private fun assertBook(expected: Board, bestAsk: Long) {
-        assertEquals(expected, service.board.value)
+        assertEquals(expected, service.boardView.value.board)
         assertEquals(bestAsk, service.buyPrice.value)
     }
 }

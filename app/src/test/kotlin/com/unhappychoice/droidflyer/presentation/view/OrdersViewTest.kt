@@ -75,6 +75,35 @@ class OrdersViewTest {
     }
 
     @Test
+    fun activeOrdersDistinguishesAnInitialFailureFromStaleOrders() {
+        val api = mock<APIClientV1>()
+        val failure = Observable.error<List<ChildOrder>>(IOException("Connection lost"))
+        whenever(api.getChildOrders("FX_BTC_JPY", count = 500))
+            .thenReturn(failure, Observable.just(listOf(activeOrder())), failure)
+        val state = PrivateTradingState(api, ioScheduler, ioScheduler)
+        val presenter = OrdersPresenter(state) {}
+
+        withOrdersView(presenter) { host, binding ->
+            state.refreshActiveOrders().test()
+            ioScheduler.triggerActions()
+            assertEquals(View.VISIBLE, binding.activeOrdersStatus.visibility)
+            assertEquals(host.getString(R.string.active_orders_unavailable), binding.activeOrdersStatus.text.toString())
+            assertEquals(0, binding.orderList.adapter?.itemCount)
+
+            state.refreshActiveOrders().test()
+            ioScheduler.triggerActions()
+            assertEquals(View.GONE, binding.activeOrdersStatus.visibility)
+            assertEquals(1, binding.orderList.adapter?.itemCount)
+
+            state.refreshActiveOrders().test()
+            ioScheduler.triggerActions()
+            assertEquals(View.VISIBLE, binding.activeOrdersStatus.visibility)
+            assertEquals(host.getString(R.string.active_orders_stale), binding.activeOrdersStatus.text.toString())
+            assertEquals(1, binding.orderList.adapter?.itemCount)
+        }
+    }
+
+    @Test
     fun fillsTabShowsLoadFailureAndRefreshRecoversToEmptyHistory() {
         val api = mock<APIClientV1>()
         whenever(api.getParentOrders(eq("FX_BTC_JPY"), anyOrNull(), anyOrNull(), anyOrNull()))

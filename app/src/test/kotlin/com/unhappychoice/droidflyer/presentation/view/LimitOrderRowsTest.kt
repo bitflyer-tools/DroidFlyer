@@ -25,14 +25,14 @@ class LimitOrderRowsTest {
         val levels = (1L..60L).flatMap { bucket ->
             listOf(Order(bucket * 10, bucket.toDouble()), Order(bucket * 10 + 1, 0.5))
         }
-        val boards = PublishSubject.create<Board>()
-        val groupingSizes = BehaviorSubject.createDefault(1L)
+        val boards = PublishSubject.create<OrderBookEvent.View>()
         val scheduler = TestScheduler()
         val rows = observeLimitOrderRows(
-            Observable.just(true), boards, groupingSizes, Observable.just(emptyList()), scheduler, scheduler
+            Observable.just(true), boards, Observable.just(emptyList()), scheduler, scheduler
         ).map { it.first }.test()
 
-        boards.onNext(Board(midPrice = 0.0, bids = levels.reversed(), asks = levels))
+        val board = Board(midPrice = 0.0, bids = levels.reversed(), asks = levels)
+        boards.onNext(OrderBookEvent.View(board))
         rows.assertNoValues()
 
         scheduler.triggerActions()
@@ -44,7 +44,7 @@ class LimitOrderRowsTest {
             )
         )
 
-        groupingSizes.onNext(10L)
+        boards.onNext(OrderBookEvent.View(board, 10L))
         rows.assertValueCount(1)
         scheduler.triggerActions()
         rows.assertValueCount(2).assertValueAt(
@@ -60,16 +60,15 @@ class LimitOrderRowsTest {
     @Test
     fun hiddenPagesSkipBoardUpdatesAndReselectionUsesLatestBoardAndGrouping() {
         val selected = BehaviorSubject.createDefault(false)
-        val boards = BehaviorSubject.createDefault(boardAt(101L))
-        val groupingSizes = BehaviorSubject.createDefault(1L)
+        val boards = BehaviorSubject.createDefault(OrderBookEvent.View(boardAt(101L)))
         val preparation = TestScheduler()
         val render = TestScheduler()
         val orders = BehaviorSubject.createDefault(emptyList<ChildOrder>())
-        val rows = observeLimitOrderRows(selected, boards, groupingSizes, orders, render, preparation).test()
+        val rows = observeLimitOrderRows(selected, boards, orders, render, preparation).test()
 
         assertFalse(boards.hasObservers())
         assertFalse(orders.hasObservers())
-        boards.onNext(boardAt(111L))
+        boards.onNext(OrderBookEvent.View(boardAt(111L)))
         preparation.triggerActions()
         render.triggerActions()
         rows.assertNoValues()
@@ -79,15 +78,14 @@ class LimitOrderRowsTest {
         render.triggerActions()
         rows.assertValue(LimitOrderRows(listOf(Order(111L, 1.0)), listOf(Order(111L, 1.0)), 1L) to emptyList())
 
-        boards.onNext(boardAt(121L))
+        boards.onNext(OrderBookEvent.View(boardAt(121L)))
         preparation.triggerActions()
         orders.onNext(listOf(activeOrder("BUY", 120L, 0.5)))
         selected.onNext(false)
         assertFalse(boards.hasObservers())
         assertFalse(orders.hasObservers())
 
-        groupingSizes.onNext(10L)
-        boards.onNext(boardAt(131L))
+        boards.onNext(OrderBookEvent.View(boardAt(131L), 10L))
         val latestOrders = listOf(activeOrder("BUY", 130L, 0.25))
         orders.onNext(latestOrders)
         preparation.triggerActions()
@@ -101,7 +99,7 @@ class LimitOrderRowsTest {
             1, LimitOrderRows(listOf(Order(140L, 1.0)), listOf(Order(130L, 1.0)), 10L) to latestOrders
         )
 
-        boards.onNext(boardAt(151L))
+        boards.onNext(OrderBookEvent.View(boardAt(151L), 10L))
         preparation.triggerActions()
         render.triggerActions()
         rows.assertValueCount(3).assertValueAt(
@@ -127,7 +125,7 @@ class LimitOrderRowsTest {
 
             val scheduler = Schedulers.trampoline()
             observeLimitOrderRows(
-                Observable.just(true), Observable.just(board), Observable.just(size),
+                Observable.just(true), Observable.just(OrderBookEvent.View(board, size)),
                 Observable.just(emptyList()), scheduler, scheduler
             ).map { it.first }
                 .test().assertResult(expected)
@@ -144,10 +142,10 @@ class LimitOrderRowsTest {
         val bids = (1000L downTo 1L).map { Order(it, 0.25) }
         val updates = PublishSubject.create<BoardUpdate>()
         val scheduler = TestScheduler()
-        val boards = observeOrderBook(updates, scheduler)
-            .ofType(OrderBookEvent.View::class.java).map { it.board }
+        val boards = observeOrderBook(updates, scheduler, groupingSizes = Observable.just(10L))
+            .ofType(OrderBookEvent.View::class.java)
         val rows = observeLimitOrderRows(
-            Observable.just(true), boards, Observable.just(10L),
+            Observable.just(true), boards,
             Observable.just(emptyList()), scheduler, scheduler
         ).map { it.first }.test()
 

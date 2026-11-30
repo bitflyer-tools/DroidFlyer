@@ -72,7 +72,8 @@ class CurrentStatusService internal constructor(
         scheduler = androidMainThreadScheduler()
     )
     val tradingTotals = tradingHeader.map { it.totals }.distinctUntilChanged()
-    val board = Variable(Board(0.0, listOf(), listOf()))
+    internal val boardView = Variable(OrderBookEvent.View(Board(0.0, emptyList(), emptyList())))
+    internal val limitGroupingSize = Variable(1L)
     val limitVisible = Variable(true)
     val orders = privateState.orders
 
@@ -96,11 +97,14 @@ class CurrentStatusService internal constructor(
 
         val realtimeBoards = Observable.merge(boardUpdates, publicFeedDisconnects.map { BoardUpdate.disconnected() })
         val boards = Observable.merge(realtimeBoards, restBoards).filter(boardFallback::acceptUpdate)
-        observeOrderBook(boards, Schedulers.single(), boardFallback::isCurrent, limitVisible.asObservable())
+        observeOrderBook(
+            boards, Schedulers.single(), boardFallback::isCurrent,
+            limitVisible.asObservable(), limitGroupingSize.asObservable()
+        )
             .observeOn(androidMainThreadScheduler())
             .subscribeNext { event ->
                 when (event) {
-                    is OrderBookEvent.View -> board.value = event.board
+                    is OrderBookEvent.View -> boardView.value = event
                     is OrderBookEvent.Quotes -> {
                         if (buyPrice.value != event.bestAsk) buyPrice.value = event.bestAsk
                         if (sellPrice.value != event.bestBid) sellPrice.value = event.bestBid
