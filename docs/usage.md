@@ -29,9 +29,10 @@ under **Order** → **Limit** before connecting an account.
   [Stop orders troubleshooting guide](troubleshooting.md#stop-orders) for
   help with order events.
 - **Order** → **Orders** → **Active** lists active child orders and stop
-  orders waiting to trigger, and lets you cancel them. **Fills** shows recent
-  executions for your account. Tap **Refresh** to reload them or **Load
-  older fills** to see earlier executions.
+  orders waiting to trigger, and lets you cancel them. Look in **Active**
+  for recent stop-order outcomes too, including stops marked **Canceled**.
+  For your account's execution history, open **Fills**. Tap **Refresh** to
+  reload recent executions or **Load older fills** to see earlier executions.
 
 ## Account settings
 

@@ -36,6 +36,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -266,6 +267,51 @@ class OrderFillNotificationServiceTest {
         } finally {
             controller.destroy()
         }
+    }
+
+    @Test
+    fun keepsFillNotificationsWithDistinctTagsAcrossServiceRecreation() {
+        val application = RuntimeEnvironment.getApplication()
+        val manager = application.getSystemService(NotificationManager::class.java)
+        val preference = testAPITokenPreference(application)
+        preference.save(APICredentials("key", "secret"))
+        val gson = GsonBuilder().setFieldNamingPolicy(FieldNamingPolicy.LOWER_CASE_WITH_UNDERSCORES).create()
+        OrderFillNotificationService.openOrdersCheck = { Observable.just(OrderStatus.ACTIVE) }
+
+        listOf(1_000_000, 1_010_000).forEach { price ->
+            val account = TestSocket()
+            OrderFillNotificationService.sessionFactory = {
+                RealtimeSession(RealtimeClient(gson, preference, TestSocket(), publicFeed = false) { account })
+            }
+            val controller = Robolectric.buildService(OrderFillNotificationService::class.java).create()
+            try {
+                val service = controller.get()
+                service.onStartCommand(startIntent(), 0, 1)
+                time.triggerActions()
+                account.authenticate()
+                time.triggerActions()
+                account.receiveEvent("EXECUTION", price = price)
+                time.triggerActions()
+                val monitoring = manager.activeNotifications.single {
+                    (it.notification.flags and Notification.FLAG_ONGOING_EVENT) != 0
+                }
+                assertEquals(shadowOf(service).lastForegroundNotificationId, monitoring.id)
+                assertNull(monitoring.tag)
+            } finally {
+                controller.destroy()
+            }
+        }
+
+        val fills = manager.activeNotifications.filter { it.notification.channelId == "order_fills" }
+        assertEquals(2, fills.size)
+        assertEquals(1, fills.map { it.id }.toSet().size)
+        assertEquals(2, fills.mapNotNull { it.tag }.toSet().size)
+        assertEquals(
+            listOf("1000000", "1010000").map {
+                application.getString(R.string.order_executed, "FX_BTC_JPY", "BUY", 0.01, it)
+            }.toSet(),
+            fills.map { it.notification.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString() }.toSet()
+        )
     }
 
     @Test
@@ -773,7 +819,7 @@ class OrderFillNotificationServiceTest {
             listeners("parent_order_events").forEach { it.call(events) }
         }
 
-        fun receiveEvent(eventType: String, productCode: String = "FX_BTC_JPY") {
+        fun receiveEvent(eventType: String, productCode: String = "FX_BTC_JPY", price: Int = 1_000_000) {
             val events = JSONArray(
                 """[{
                     "product_code": "$productCode",
@@ -783,7 +829,7 @@ class OrderFillNotificationServiceTest {
                     "event_type": "$eventType",
                     "exec_id": 123,
                     "side": "BUY",
-                    "price": 1000000,
+                    "price": $price,
                     "size": 0.01,
                     "commission": 0,
                     "sfd": 0
