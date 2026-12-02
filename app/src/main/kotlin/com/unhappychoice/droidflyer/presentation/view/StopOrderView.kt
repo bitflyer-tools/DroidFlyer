@@ -16,6 +16,7 @@ import com.unhappychoice.droidflyer.R
 import com.unhappychoice.droidflyer.domain.service.CryptoCfdOrderSize
 import com.unhappychoice.droidflyer.domain.service.CurrentStatusService
 import com.unhappychoice.droidflyer.domain.service.StopOrderService
+import com.unhappychoice.droidflyer.domain.service.StopSubmissionState
 import com.unhappychoice.droidflyer.extension.subscribeNext
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.http.request.StopOrderRequest
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.http.request.StopSide
@@ -62,8 +63,7 @@ class StopOrderView(context: Context) : BaseView(context, null) {
         setText(R.string.stop_review)
         setOnClickListener { reviewOrder() }
     }
-    private val reconciliationStatus = TextView(context).apply {
-        setText(R.string.stop_submit_reconciling)
+    private val submissionStatus = TextView(context).apply {
         setTextColor(DefaultStyle.accentColor)
         isVisible = false
     }
@@ -84,7 +84,7 @@ class StopOrderView(context: Context) : BaseView(context, null) {
             addView(quantity)
             addView(price)
             addView(review)
-            addView(reconciliationStatus)
+            addView(submissionStatus)
             addView(recoverSubmission)
         }
         addView(
@@ -95,13 +95,15 @@ class StopOrderView(context: Context) : BaseView(context, null) {
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        Observable.combineLatest(stops.submitting.asObservable(), stops.reconcilingSubmission.asObservable()) {
-            submitting, reconciling -> submitting to reconciling
-        }.subscribeNext { (submitting, reconciling) ->
-            review.isEnabled = !submitting && !reconciling
-            reconciliationStatus.isVisible = reconciling
-            recoverSubmission.isVisible = !submitting && reconciling
-        }.addTo(bag)
+        Observable.combineLatest(stops.submissionState.asObservable(), stops.submitting.asObservable(), ::Pair)
+            .subscribeNext { (state, busy) ->
+                val message = state.statusMessage() ?: R.string.stop_submit_in_progress.takeIf { busy }
+                review.isEnabled = state == StopSubmissionState.IDLE && !busy
+                submissionStatus.isVisible = message != null
+                message?.let(submissionStatus::setText)
+                recoverSubmission.isVisible = state == StopSubmissionState.RECOVERY_REQUIRED
+                recoverSubmission.isEnabled = !busy
+            }.addTo(bag)
     }
 
     override fun onDetachedFromWindow() {
@@ -155,21 +157,24 @@ class StopOrderView(context: Context) : BaseView(context, null) {
                 sides.clearCheck()
             }
             if (result.exceptionOrNull() is StopOrderService.ReservationFailed) {
-                val message = if (stops.reconcilingSubmission.value) {
-                    R.string.stop_submit_reconciling
-                } else {
-                    R.string.stop_review_again
-                }
+                val message = stops.submissionState.value.statusMessage() ?: R.string.stop_review_again
                 showMessage(context.getString(message))
             }
         }
         if (!started) {
+            val message = stops.submissionState.value.statusMessage()
             when {
-                stops.reconcilingSubmission.value -> showMessage(context.getString(R.string.stop_submit_reconciling))
+                message != null -> showMessage(context.getString(message))
                 stops.orderEventsReady -> showMessage(context.getString(R.string.stop_review_again))
                 else -> showOrderEventsHelp()
             }
         }
+    }
+
+    private fun StopSubmissionState.statusMessage(): Int? = when (this) {
+        StopSubmissionState.IDLE -> null
+        StopSubmissionState.IN_FLIGHT -> R.string.stop_submit_in_progress
+        StopSubmissionState.RECOVERY_REQUIRED -> R.string.stop_submit_reconciling
     }
 
     private fun reviewSubmissionRecovery() {
@@ -177,7 +182,9 @@ class StopOrderView(context: Context) : BaseView(context, null) {
         dialog = AlertDialog.Builder(context, R.style.DialogStyle)
             .setTitle(R.string.stop_submit_recovery)
             .setMessage(R.string.stop_submit_recovery_warning)
-            .setPositiveButton(R.string.stop_submit_recovery_confirm) { _, _ -> confirmRecovery() }
+            .setPositiveButton(R.string.stop_submit_recovery_confirm) { _, _ ->
+                if (!confirmRecovery()) showMessage(context.getString(R.string.stop_submit_recovery_unavailable))
+            }
             .setNegativeButton(R.string.cancel, null)
             .showTradingConfirmation()
     }

@@ -13,6 +13,7 @@ import com.unhappychoice.droidflyer.domain.service.MarketPrice
 import com.unhappychoice.droidflyer.domain.service.StopOrderService
 import com.unhappychoice.droidflyer.domain.service.StopOrderService.CancellationFailure
 import com.unhappychoice.droidflyer.domain.service.StopOrderStatus
+import com.unhappychoice.droidflyer.domain.service.StopSubmissionState
 import com.unhappychoice.droidflyer.domain.service.TradingTotals
 import com.unhappychoice.droidflyer.extension.splitByComma
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.CryptoCfdExecutionFeed.Event
@@ -390,30 +391,39 @@ class RealtimeClientTest {
         }
         val (first, second) = sessions
         try {
-            val states = sessions.map { it.reconcilingSubmission.asObservable().test() }
+            val states = sessions.map { it.submissionState.asObservable().test() }
             val secondConfirmation = second.confirmation(order)
             assertTrue(first.submit(first.confirmation(order)) {})
             scheduler.triggerActions()
 
-            states.forEach { it.assertValues(false, true) }
+            states.forEach { it.assertValues(StopSubmissionState.IDLE, StopSubmissionState.IN_FLIGHT) }
             assertFalse(second.submit(secondConfirmation) { error("Duplicate order") })
-            val recover = checkNotNull(second.confirmSubmissionRecovery())
-            assertFalse(recover())
+            sessions.forEach { assertNull(it.confirmSubmissionRecovery()) }
             scheduler.triggerActions()
             verify(api).sendParentOrder(any())
 
             respond(response)
             scheduler.triggerActions()
             if (ambiguous) {
-                states.forEach { it.assertValues(false, true) }
+                states.forEach {
+                    it.assertValues(
+                        StopSubmissionState.IDLE, StopSubmissionState.IN_FLIGHT, StopSubmissionState.RECOVERY_REQUIRED
+                    )
+                }
                 assertFalse(second.submit(secondConfirmation) { error("Submitted before recovery") })
+                val recover = checkNotNull(second.confirmSubmissionRecovery())
                 assertTrue(recover())
-                scheduler.triggerActions()
-            } else {
-                assertNull(second.confirmSubmissionRecovery())
                 assertFalse(recover())
+                scheduler.triggerActions()
             }
-            states.forEach { it.assertValues(false, true, false) }
+            val expectedStates = buildList {
+                add(StopSubmissionState.IDLE)
+                add(StopSubmissionState.IN_FLIGHT)
+                if (ambiguous) add(StopSubmissionState.RECOVERY_REQUIRED)
+                add(StopSubmissionState.IDLE)
+            }
+            states.forEach { it.assertValueSequence(expectedStates) }
+            sessions.forEach { assertNull(it.confirmSubmissionRecovery()) }
 
             whenever(api.sendParentOrder(any())).thenReturn(Observable.just(ParentOrderAcceptance("next")))
             assertTrue(second.submit(secondConfirmation) { assertEquals("next", it.getOrThrow()) })
@@ -425,7 +435,7 @@ class RealtimeClientTest {
     }
 
     @Test
-    fun restoresUnconfirmedSubmissionAfterDisposalBeforeResponseAndKeepsOtherApiKeysIndependent() {
+    fun disposingSubmittingSessionEnablesRecoveryAndKeepsOtherApiKeysIndependent() {
         val scheduler = TestScheduler()
         val order = checkNotNull(StopOrderRequest.fromInput(StopSide.SELL, "0.01", "5000000"))
         val api = stopOrderApi()
@@ -441,29 +451,52 @@ class RealtimeClientTest {
         assertTrue(original.submit(original.confirmation(order)) { error("Response was not delivered") })
         scheduler.triggerActions()
         verify(api).sendParentOrder(any())
-        val restarted = start("first")
-        assertFalse(checkNotNull(restarted.confirmSubmissionRecovery()).invoke())
+        val survivor = start("first")
+        assertEquals(StopSubmissionState.IN_FLIGHT, survivor.submissionState.value)
+        assertNull(survivor.confirmSubmissionRecovery())
         original.dispose()
+        scheduler.triggerActions()
 
         val other = start("second")
         try {
-            assertFalse(other.reconcilingSubmission.value)
-            assertTrue(restarted.reconcilingSubmission.value)
-            assertFalse(restarted.submit(restarted.confirmation(order)) { error("Duplicate order") })
+            assertEquals(StopSubmissionState.IDLE, other.submissionState.value)
+            assertEquals(StopSubmissionState.RECOVERY_REQUIRED, survivor.submissionState.value)
+            assertFalse(survivor.submit(survivor.confirmation(order)) { error("Duplicate order") })
             scheduler.triggerActions()
             verify(api).sendParentOrder(any())
-            assertTrue(checkNotNull(restarted.confirmSubmissionRecovery()).invoke())
+            assertTrue(checkNotNull(survivor.confirmSubmissionRecovery()).invoke())
             scheduler.triggerActions()
-            assertFalse(restarted.reconcilingSubmission.value)
+            assertEquals(StopSubmissionState.IDLE, survivor.submissionState.value)
             whenever(api.sendParentOrder(any())).thenReturn(Observable.just(ParentOrderAcceptance("accepted")))
-            assertTrue(restarted.submit(restarted.confirmation(order)) { assertEquals("accepted", it.getOrThrow()) })
+            assertTrue(survivor.submit(survivor.confirmation(order)) { assertEquals("accepted", it.getOrThrow()) })
             scheduler.triggerActions()
             val afterAcceptance = start("first")
-            assertFalse(afterAcceptance.reconcilingSubmission.value)
+            assertEquals(StopSubmissionState.IDLE, afterAcceptance.submissionState.value)
             afterAcceptance.dispose()
         } finally {
             other.dispose()
-            restarted.dispose()
+            survivor.dispose()
+        }
+    }
+
+    @Test
+    fun restoresPersistedReservationWithoutALiveRequest() {
+        val context = RuntimeEnvironment.getApplication()
+        val preferences = context.getSharedPreferences("stop_submissions", Context.MODE_PRIVATE)
+        val keyHash = "eb00bf0aba491c620ddf47bf68068be4cc52c39bf3b8b554e2c51ff74e5e915e"
+        assertTrue(preferences.edit().putString(keyHash, "persisted-reservation").commit())
+
+        val scheduler = TestScheduler()
+        val guard = StopSubmissionPreference(context).forApiKey("restored")
+        val stops = StopOrderService(stopOrderApi(), scheduler, scheduler, guard)
+        try {
+            assertEquals(StopSubmissionState.RECOVERY_REQUIRED, stops.submissionState.value)
+            assertTrue(checkNotNull(stops.confirmSubmissionRecovery()).invoke())
+            scheduler.triggerActions()
+            assertEquals(StopSubmissionState.IDLE, stops.submissionState.value)
+            assertFalse(preferences.contains(keyHash))
+        } finally {
+            stops.dispose()
         }
     }
 

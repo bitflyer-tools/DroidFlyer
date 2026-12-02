@@ -8,6 +8,7 @@ import com.google.gson.Gson
 import com.unhappychoice.droidflyer.R
 import com.unhappychoice.droidflyer.domain.service.CurrentStatusService
 import com.unhappychoice.droidflyer.domain.service.StopSubmissionGuard
+import com.unhappychoice.droidflyer.domain.service.StopSubmissionState
 import com.unhappychoice.droidflyer.extension.subscribeNext
 import com.unhappychoice.droidflyer.extension.toHmacSHA256
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.PrivateEvent
@@ -206,13 +207,13 @@ class SettingsPresenterTest {
             privateChannelAvailability = Observable.just(PrivateEvent(true) { true })
         )
         try {
-            val guard = StopSubmissionGuard.inMemory().apply { reserve("pending-stop") }
+            val guard = StopSubmissionGuard(StopSubmissionGuard.Reservation("pending-stop")) { true }
             status.initializeAccount(preference) {
                 api.privateStatusClient(it)?.let { client -> client to guard }
             }
 
             val stopOrders = status.privateState.stopOrders
-            assertTrue(stopOrders.reconcilingSubmission.value)
+            assertEquals(StopSubmissionState.RECOVERY_REQUIRED, stopOrders.submissionState.value)
             assertTrue(stopOrders.orderEventsReady)
         } finally {
             status.dispose()
@@ -228,7 +229,7 @@ class SettingsPresenterTest {
         val status = CurrentStatusService(api.client(), Observable.empty(), Observable.empty(), Observable.empty(), null)
         try {
             val stored = context.getSharedPreferences("api_token", Context.MODE_PRIVATE)
-            val startupGuard = StopSubmissionGuard.inMemory().apply { reserve("pending-stop") }
+            val startupGuard = StopSubmissionGuard(StopSubmissionGuard.Reservation("pending-stop")) { true }
             status.initializeAccount(preference) {
                 api.privateStatusClient(it)?.let { client -> client to startupGuard }
             }
@@ -243,7 +244,7 @@ class SettingsPresenterTest {
             io.triggerActions()
             val privateRequests = requests.filter { it.url.encodedPath.startsWith("/v1/me/") }
             assertEquals(3, privateRequests.size)
-            assertFalse(status.privateState.stopOrders.reconcilingSubmission.value)
+            assertEquals(StopSubmissionState.IDLE, status.privateState.stopOrders.submissionState.value)
             privateRequests.forEach { assertSignedWith(it, "new-key", "new-secret") }
         } finally {
             status.dispose()
