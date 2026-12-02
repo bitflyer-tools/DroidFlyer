@@ -21,6 +21,7 @@ import com.unhappychoice.droidflyer.databinding.OrdersViewBinding
 import com.unhappychoice.droidflyer.domain.service.CurrentStatusService
 import com.unhappychoice.droidflyer.domain.service.PriceAlertDirection
 import com.unhappychoice.droidflyer.domain.service.PrivateTradingState
+import com.unhappychoice.droidflyer.infrastructure.bitflyer.CRYPTO_CFD_EXECUTIONS_CHANNEL
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.RealtimeClient
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.http.APIClient
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.http.APIClientV1
@@ -372,15 +373,16 @@ class MainActivityNavigationTest {
             assertTrue(privateSocket.hasListeners("child_order_events"))
 
             activity.tapTab(R.id.orderIcon)
-            val firstPublic = DisconnectedSocket.connections.last()
-            assertTrue(firstPublic.hasListeners("lightning_board_FX_BTC_JPY"))
+            val firstPublic = DisconnectedSocket.connections.last { it.hasListeners("lightning_board_FX_BTC_JPY") }
+            val firstExecutions = DisconnectedSocket.connections.single { it.hasListeners(CRYPTO_CFD_EXECUTIONS_CHANNEL) }
             activity.tapTab(R.id.settingsIcon)
             assertFalse(firstPublic.hasListeners("lightning_board_FX_BTC_JPY"))
+            assertFalse(firstExecutions.hasListeners(CRYPTO_CFD_EXECUTIONS_CHANNEL))
             assertTrue(privateSocket.hasListeners("child_order_events"))
-            assertEquals(2, DisconnectedSocket.connections.size)
+            assertEquals(3, DisconnectedSocket.connections.size)
 
             activity.onBackPressed()
-            val secondPublic = DisconnectedSocket.connections.last()
+            val secondPublic = DisconnectedSocket.connections.last { it.hasListeners("lightning_board_FX_BTC_JPY") }
             assertNotSame(firstPublic, secondPublic)
             assertTrue(secondPublic.hasListeners("lightning_board_FX_BTC_JPY"))
             controller.pause().stop()
@@ -388,7 +390,7 @@ class MainActivityNavigationTest {
             assertTrue(privateSocket.hasListeners("child_order_events"))
 
             controller.restart().resume()
-            val thirdPublic = DisconnectedSocket.connections.last()
+            val thirdPublic = DisconnectedSocket.connections.last { it.hasListeners("lightning_board_FX_BTC_JPY") }
             assertNotSame(secondPublic, thirdPublic)
             assertTrue(thirdPublic.hasListeners("lightning_board_FX_BTC_JPY"))
             val connectionsBeforeChart = DisconnectedSocket.connections.size
@@ -411,7 +413,10 @@ class MainActivityNavigationTest {
             controller.get().tapTab(R.id.orderIcon)
             val oldClient = controller.get().module.direct.instance<RealtimeClient>()
             background.triggerActions()
-            val (oldPublic, oldPrivate) = DisconnectedSocket.connections
+            val oldSockets = DisconnectedSocket.connections.toList()
+            val oldPublic = oldSockets.single { it.hasListeners("lightning_board_FX_BTC_JPY") }
+            val oldPrivate = oldSockets.single { it.hasListeners("child_order_events") }
+            val oldExecutions = oldSockets.single { it.hasListeners(CRYPTO_CFD_EXECUTIONS_CHANNEL) }
             assertTrue(oldPublic.hasListeners("lightning_board_FX_BTC_JPY"))
             assertTrue(oldPrivate.hasListeners("child_order_events"))
 
@@ -422,7 +427,9 @@ class MainActivityNavigationTest {
             assertNotSame(oldClient, newClient)
             assertFalse(oldPublic.hasListeners("lightning_board_FX_BTC_JPY"))
             assertFalse(oldPrivate.hasListeners("child_order_events"))
-            val newSockets = DisconnectedSocket.connections.drop(2)
+            assertFalse(oldExecutions.hasListeners(CRYPTO_CFD_EXECUTIONS_CHANNEL))
+            val newSockets = DisconnectedSocket.connections.drop(oldSockets.size)
+            assertTrue(newSockets.single { it.hasListeners(CRYPTO_CFD_EXECUTIONS_CHANNEL) } !== oldExecutions)
             assertTrue(newSockets.single { it.hasListeners("lightning_board_FX_BTC_JPY") } !== oldPublic)
             assertTrue(newSockets.single { it.hasListeners("child_order_events") } !== oldPrivate)
         }
@@ -576,7 +583,7 @@ class MainActivityNavigationTest {
             Robolectric.buildActivity(MainActivity::class.java).setup().use { controller ->
                 controller.get().tapTab(R.id.orderIcon)
                 val oldClient = controller.get().module.direct.instance<RealtimeClient>()
-                val oldSocket = DisconnectedSocket.connections.single()
+                val oldSockets = DisconnectedSocket.connections.toList()
                 val save = executor.submit {
                     oldClient.updateAccount { preference.save(credentials) }
                 }
@@ -584,7 +591,10 @@ class MainActivityNavigationTest {
                 try {
                     assertTrue(ioStarted.await(10, TimeUnit.SECONDS))
                     controller.recreate()
-                    assertFalse(oldSocket.hasListeners("lightning_board_FX_BTC_JPY"))
+                    assertTrue(oldSockets.none {
+                        it.hasListeners("lightning_board_FX_BTC_JPY") ||
+                            it.hasListeners(CRYPTO_CFD_EXECUTIONS_CHANNEL)
+                    })
                     assertNotSame(oldClient, controller.get().module.direct.instance<RealtimeClient>())
                 } finally {
                     resumeIo.countDown()
@@ -592,7 +602,7 @@ class MainActivityNavigationTest {
                 save.get(10, TimeUnit.SECONDS)
                 val saved = preference.read()
                 assertEquals(credentials.key to credentials.secret, saved.key to saved.secret)
-                assertEquals(2, DisconnectedSocket.connections.size)
+                assertEquals(4, DisconnectedSocket.connections.size)
             }
         } finally {
             executor.shutdownNow()

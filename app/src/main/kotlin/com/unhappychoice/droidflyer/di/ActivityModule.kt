@@ -5,6 +5,7 @@ import com.unhappychoice.droidflyer.DroidFlyerApplication
 import com.unhappychoice.droidflyer.MainActivity
 import com.unhappychoice.droidflyer.domain.service.CurrentStatusService
 import com.unhappychoice.droidflyer.domain.service.StopSubmissionGuard
+import com.unhappychoice.droidflyer.infrastructure.bitflyer.CryptoCfdExecutionFeed
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.RealtimeClient
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.http.APIClient
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.http.APIClientV1
@@ -23,7 +24,12 @@ import org.kodein.di.instance
 fun activityModule(activity: MainActivity) = DI.Module("activity") {
     bindProvider<MainActivity> { activity }
     bindSingleton<StopSubmissionPreference> { StopSubmissionPreference(activity.applicationContext) }
-    bindSingleton<RealtimeClient> { RealtimeClient(instance(), instance(), publicFeed = false, startPrivate = true) }
+    bindSingleton<RealtimeClient> {
+        RealtimeClient(
+            instance(), instance(), publicFeed = false, startPrivate = true,
+            executionFeed = instance<CryptoCfdExecutionFeed>()
+        )
+    }
     bind<CurrentStatusService> {
         eagerSingleton {
             CurrentStatusService(

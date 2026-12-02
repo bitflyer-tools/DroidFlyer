@@ -2,6 +2,8 @@ package com.unhappychoice.droidflyer
 
 import android.app.Application
 import com.unhappychoice.droidflyer.di.applicationModule
+import com.unhappychoice.droidflyer.di.createGson
+import com.unhappychoice.droidflyer.infrastructure.bitflyer.CryptoCfdExecutionFeed
 import com.unhappychoice.droidflyer.infrastructure.notification.createPriceAlertNotificationChannel
 import com.unhappychoice.droidflyer.infrastructure.preference.APITokenPreference
 import com.unhappychoice.droidflyer.infrastructure.preference.PriceAlertPreference
@@ -18,6 +20,8 @@ class DroidFlyerApplication : Application() {
             if (running) OrderFillNotificationService.start(this) else OrderFillNotificationService.stop(this)
         }
     }
+
+    internal val executionFeed by lazy { CryptoCfdExecutionFeed(createGson()) }
 
     internal val priceAlertPreference by lazy { PriceAlertPreference(this) }
 

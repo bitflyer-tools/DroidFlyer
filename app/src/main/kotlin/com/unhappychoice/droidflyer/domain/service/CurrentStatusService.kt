@@ -4,12 +4,14 @@ import com.unhappychoice.droidflyer.extension.Variable
 import com.unhappychoice.droidflyer.extension.androidMainThreadScheduler
 import com.unhappychoice.droidflyer.extension.subscribeNext
 import com.unhappychoice.droidflyer.extension.subscribeOnIoObserveOnUI
+import com.unhappychoice.droidflyer.infrastructure.bitflyer.CryptoCfdExecutionFeed.Event
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.PrivateEvent
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.RealtimeClient
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.http.APIClientV1
 import com.unhappychoice.droidflyer.infrastructure.bitflyer.model.*
 import com.unhappychoice.droidflyer.infrastructure.preference.APITokenPreference
 import io.reactivex.rxjava3.core.Completable
+import io.reactivex.rxjava3.core.Maybe
 import io.reactivex.rxjava3.core.Observable
 import io.reactivex.rxjava3.disposables.CompositeDisposable
 import io.reactivex.rxjava3.kotlin.addTo
@@ -21,7 +23,7 @@ import java.util.concurrent.atomic.AtomicReference
 
 class CurrentStatusService internal constructor(
     val apiClient: APIClientV1,
-    executions: Observable<List<Execution>>,
+    marketPrices: Observable<MarketPrice>,
     boardUpdates: Observable<BoardUpdate>,
     orderEvents: Observable<PrivateEvent<List<ChildOrderEvent>>>,
     privateClient: APIClientV1? = apiClient,
@@ -42,7 +44,7 @@ class CurrentStatusService internal constructor(
         maximumOrderSize: Variable<Double> = Variable(CryptoCfdOrderSize.INDIVIDUAL_MAXIMUM)
     ) : this(
         apiClient,
-        realtimeClient.executions,
+        realtimeClient.executionEvents.marketPrices(),
         boardUpdates(realtimeClient.boardSnapshot, realtimeClient.board),
         realtimeClient.childOrderEvents,
         privateClient,
@@ -89,10 +91,7 @@ class CurrentStatusService internal constructor(
     private val fundingStatus = AtomicReference(FundingStatus())
 
     init {
-        Observable.merge(
-            executions.map(::latestMarketPrice).filter { it.yen != null },
-            publicFeedDisconnects.map { MarketPrice(null) }
-        )
+        marketPrices
             .observeMarketPricesOn(androidMainThreadScheduler())
             .subscribeNext { currentPrice.value = it }
             .addTo(bag)
@@ -304,3 +303,11 @@ private fun <T> Observable<PrivateEvent<List<T>>>.forTradingProduct(
     map { batch ->
         PrivateEvent(batch.value.filter { productCode(it) == "FX_BTC_JPY" }, batch.isCurrent)
     }.filter { it.value.isNotEmpty() }
+
+private fun Observable<Event>.marketPrices(): Observable<MarketPrice> =
+    flatMapMaybe { event ->
+        when (event) {
+            Event.Disconnected -> Maybe.just(MarketPrice(null))
+            is Event.Executions -> Maybe.just(latestMarketPrice(event.batch)).filter { it.yen != null }
+        }
+    }
