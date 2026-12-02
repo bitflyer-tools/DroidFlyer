@@ -97,15 +97,19 @@ class CurrentStatusServiceTest {
         `when`(api.getPositions()).thenReturn(Observable.empty())
         `when`(api.getCollateral()).thenReturn(Observable.empty())
         `when`(api.getChildOrders("FX_BTC_JPY", count = 500)).thenReturn(Observable.empty())
+        service = createService()
+        scheduler.triggerActions()
+    }
+
+    private fun createService(): CurrentStatusService {
         val marketPrices = Observable.merge(
             executions.map(::latestMarketPrice).filter { it.yen != null },
             disconnects.map { MarketPrice(null) }
         )
-        service = CurrentStatusService(
+        return CurrentStatusService(
             api, marketPrices, boardUpdates(snapshots, deltas), orderEvents,
             publicFeedDisconnects = disconnects, now = { now }
         )
-        scheduler.triggerActions()
     }
 
     private fun settlementDate(millis: Long): String =
@@ -186,7 +190,7 @@ class CurrentStatusServiceTest {
     fun queuedRestBaselineIsAppliedBeforeALaterDelta() {
         RxJavaPlugins.setSingleSchedulerHandler { orderBookScheduler }
         service.dispose()
-        service = CurrentStatusService(api, executions, boardUpdates(snapshots, deltas), orderEvents)
+        service = createService()
         scheduler.triggerActions()
 
         val addedAsk = Order(120, 1.0)
