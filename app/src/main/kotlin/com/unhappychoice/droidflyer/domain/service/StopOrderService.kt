@@ -20,7 +20,6 @@ import io.reactivex.rxjava3.kotlin.addTo
 import io.reactivex.rxjava3.subjects.CompletableSubject
 import retrofit2.HttpException
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -38,7 +37,7 @@ internal class StopOrderService(
     val orders = Variable<List<StopOrder>>(emptyList())
     val loadFailed = Variable(false)
     val submitting = Variable(false)
-    val reconcilingSubmission = Variable(guard.pending() != null)
+    val submissionState = Variable(StopSubmissionState.IDLE)
     val cancelling = Variable<Set<String>>(emptySet())
 
     val maximumOrderSize: Double get() = accountMaximumOrderSize.value
@@ -56,7 +55,7 @@ internal class StopOrderService(
     private var channelGapOpen = false
     private var channelGapCount = 0
     private val refreshRequest = SerialDisposable().apply { addTo(requests) }
-    private val submissionState = SerialDisposable().apply { addTo(requests) }
+    private val submissionStateObserver = SerialDisposable().apply { addTo(requests) }
     private val fallbackRefresh = SerialDisposable().apply { addTo(requests) }
     private val refreshReads = StopOrderFallbackReads(io)
     private val waitingOrUnknown = setOf(StopOrderStatus.WAITING, StopOrderStatus.UNKNOWN)
@@ -100,20 +99,19 @@ internal class StopOrderService(
 
     fun confirmSubmissionRecovery(): (() -> Boolean)? {
         val current = account
-        val pending = current.guard.pending() ?: return null
+        val pending = current.guard.pendingRecovery() ?: return null
         return { recoverSubmission(current, pending) }
     }
 
     fun submit(confirmation: Confirmation, result: (Result<String>) -> Unit): Boolean {
         val current = account
         if (confirmation.account !== current || !orderEventsReady || submitting.value ||
-            reconcilingSubmission.value || requests.isDisposed ||
+            current.guard.state != StopSubmissionState.IDLE || requests.isDisposed ||
             !CryptoCfdOrderSize.isValid(confirmation.order.size, maximumOrderSize)
         ) return false
         val client = current.client ?: return false
         val id = UUID.randomUUID().toString()
         submitting.value = true
-        activeSubmissions.add(id)
         // Let durable cleanup finish even if the account ends while a write is in progress.
         Observable.defer { submitReserved(current, client, confirmation.order, id) }
             .subscribeOn(io)
@@ -121,12 +119,11 @@ internal class StopOrderService(
             .observeOn(io)
             .map { outcome ->
                 val response = outcome.result
-                if (response != null && (response.isSuccess || response.exceptionOrNull() is SubmissionRejected)) {
-                    current.guard.release(id)
-                }
+                current.guard.finish(id, definitive = response?.isSuccess == true ||
+                    response?.exceptionOrNull() is SubmissionRejected)
                 outcome
             }
-            .doOnEvent { _, _ -> activeSubmissions.remove(id) }
+            .doOnError { current.guard.finish(id) }
             .observeOn(main)
             .subscribe({ outcome ->
                 finishSubmissionOperation()
@@ -272,12 +269,12 @@ internal class StopOrderService(
         requestRefresh(if (recoverTriggers) Refresh.RECOVERY else Refresh.REGULAR)
 
     private fun recoverSubmission(current: Account, pending: String): Boolean {
-        if (current !== account || submitting.value || !reconcilingSubmission.value ||
-            pending in activeSubmissions || requests.isDisposed
+        if (current !== account || submitting.value || current.guard.pendingRecovery() != pending ||
+            requests.isDisposed
         ) return false
         submitting.value = true
         Single.fromCallable {
-            !current.ended.hasComplete() && pending !in activeSubmissions && current.guard.release(pending)
+            !current.ended.hasComplete() && current.guard.recover(pending)
         }.subscribeOn(io).observeOn(main)
             .subscribe({ finishSubmissionOperation() }, { finishSubmissionOperation() })
         return true
@@ -308,28 +305,25 @@ internal class StopOrderService(
             .takeUntil(current.ended.toObservable<Unit>())
             .switchIfEmpty(Observable.defer<SubmissionOutcome> {
                 // Claim cleanup before releasing so a concurrent subscription cannot send afterward.
-                if (dispatchClaimed.compareAndSet(false, true)) current.guard.release(id)
+                if (dispatchClaimed.compareAndSet(false, true)) current.guard.finish(id, definitive = true)
                 Observable.empty()
             }.subscribeOn(io))
     }
 
     private fun finishSubmissionOperation() {
         if (requests.isDisposed) return
-        updateSubmissionState(account.guard.pending() != null)
         submitting.value = false
     }
 
     private fun observeSubmissionState(current: Account) {
-        updateSubmissionState(current.guard.pending() != null)
-        submissionState.set(
-            current.guard.hasPendingSubmission.distinctUntilChanged().observeOn(main).subscribeNext { pending ->
-                if (current === account) updateSubmissionState(pending)
-            }
-        )
+        updateSubmissionState(current.guard.state)
+        submissionStateObserver.set(current.guard.states.observeOn(main).subscribeNext { state ->
+            if (current === account) updateSubmissionState(state)
+        })
     }
 
-    private fun updateSubmissionState(pending: Boolean) {
-        if (reconcilingSubmission.value != pending) reconcilingSubmission.value = pending
+    private fun updateSubmissionState(state: StopSubmissionState) {
+        if (submissionState.value != state) submissionState.value = state
     }
 
     private fun requestRealtimeRefresh(update: Refresh) {
@@ -718,6 +712,5 @@ internal class StopOrderService(
 
     private companion object {
         val terminalOrderStates = setOf("COMPLETED", "CANCELED", "EXPIRED", "REJECTED")
-        val activeSubmissions = ConcurrentHashMap.newKeySet<String>()
     }
 }

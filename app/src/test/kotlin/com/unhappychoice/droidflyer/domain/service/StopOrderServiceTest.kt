@@ -108,7 +108,7 @@ class StopOrderServiceTest {
         assertTrue(service.submit(service.confirmation(stopRequest())) { received += it.getOrThrow() })
         serviceScheduler.advanceTimeBy(32, SECONDS)
         assertEquals(listOf("acceptance-1"), received)
-        assertFalse(service.reconcilingSubmission.value)
+        assertEquals(StopSubmissionState.IDLE, service.submissionState.value)
         assertNull(service.confirmSubmissionRecovery())
         val request = requests.single { it.method == "POST" }
         assertEquals("POST", request.method)
@@ -143,7 +143,7 @@ class StopOrderServiceTest {
 
                 assertTrue(body, results.single().exceptionOrNull() is JsonParseException)
                 assertFalse(body, service.submitting.value)
-                assertTrue(body, service.reconcilingSubmission.value)
+                assertEquals(body, StopSubmissionState.RECOVERY_REQUIRED, service.submissionState.value)
                 assertFalse(body, service.submit(confirmation) { fail("Submitted while reconciling") })
                 assertNotNull(body, service.confirmSubmissionRecovery())
                 assertEquals(body, 1, requests.count { it.method == "POST" })
@@ -155,12 +155,10 @@ class StopOrderServiceTest {
 
     @Test
     fun slowReservationAndReleaseLeaveMainResponsive() {
-        val stored = StopSubmissionGuard.inMemory()
         val reservation = SlowWrite()
         val release = SlowWrite()
-        val guard = object : StopSubmissionGuard by stored {
-            override fun reserve(id: String) = reservation.run { stored.reserve(id) }
-            override fun release(id: String) = release.run { stored.release(id) }
+        val guard = StopSubmissionGuard(StopSubmissionGuard.Reservation(null)) { id ->
+            (if (id == null) release else reservation).run { true }
         }
         val io = TestScheduler()
         val main = TestScheduler()
@@ -180,6 +178,8 @@ class StopOrderServiceTest {
             reservation.whileBlocked {
                 assertMainResponsive(main)
                 assertTrue(service.submitting.value)
+                assertEquals(StopSubmissionState.IN_FLIGHT, service.submissionState.value)
+                assertNull(service.confirmSubmissionRecovery())
                 assertTrue(requests.isEmpty())
             }
             release.whileBlocked {
@@ -194,7 +194,7 @@ class StopOrderServiceTest {
             main.triggerActions()
             assertEquals("acceptance-1", results.single().getOrThrow())
             assertFalse(service.submitting.value)
-            assertNull(stored.pending())
+            assertNull(guard.pending())
         } finally {
             worker.shutdownNow()
         }
@@ -202,13 +202,9 @@ class StopOrderServiceTest {
 
     @Test
     fun accountSwitchDuringReservationClearsTheUnsentReservation() {
-        val stored = StopSubmissionGuard.inMemory()
         val reservation = SlowWrite()
-        val guard = object : StopSubmissionGuard by stored {
-            override fun reserve(id: String): Boolean {
-                val reserved = stored.reserve(id)
-                return reservation.run { reserved }
-            }
+        val guard = StopSubmissionGuard(StopSubmissionGuard.Reservation(null)) { id ->
+            id == null || reservation.run { true }
         }
         val io = TestScheduler()
         val main = TestScheduler()
@@ -222,15 +218,16 @@ class StopOrderServiceTest {
             reservation.whileBlocked {
                 service.switchAccount(client(), guard)
                 service.onPrivateChannelAvailability(true)
-                assertTrue(service.reconcilingSubmission.value)
+                assertEquals(StopSubmissionState.IN_FLIGHT, service.submissionState.value)
+                assertNull(service.confirmSubmissionRecovery())
                 assertFalse(service.submit(service.confirmation(stopRequest())) { fail("Submitted during account switch") })
             }
             submitting.get(5, SECONDS)
             main.triggerActions()
 
             assertTrue(requests.isEmpty())
-            assertNull(stored.pending())
-            assertFalse(service.reconcilingSubmission.value)
+            assertNull(guard.pending())
+            assertEquals(StopSubmissionState.IDLE, service.submissionState.value)
             assertFalse(service.submitting.value)
 
             val results = mutableListOf<Result<String>>()
@@ -246,9 +243,7 @@ class StopOrderServiceTest {
 
     @Test
     fun failedReservationDoesNotSendOrder() {
-        val guard = object : StopSubmissionGuard by StopSubmissionGuard.inMemory() {
-            override fun reserve(id: String) = false
-        }
+        val guard = StopSubmissionGuard(StopSubmissionGuard.Reservation(null)) { false }
         val io = TestScheduler()
         val main = TestScheduler()
         val service = StopOrderService(client(), io, main, guard).apply { onPrivateChannelAvailability(true) }
@@ -263,16 +258,13 @@ class StopOrderServiceTest {
         assertTrue(results.single().exceptionOrNull() is StopOrderService.ReservationFailed)
         assertTrue(requests.isEmpty())
         assertFalse(service.submitting.value)
-        assertFalse(service.reconcilingSubmission.value)
+        assertEquals(StopSubmissionState.RECOVERY_REQUIRED, service.submissionState.value)
     }
 
     @Test
     fun slowManualRecoveryLeavesMainResponsiveAndPreventsRepeatedConfirmation() {
-        val stored = StopSubmissionGuard.inMemory().apply { reserve("pending") }
         val release = SlowWrite()
-        val guard = object : StopSubmissionGuard by stored {
-            override fun release(id: String) = release.run { stored.release(id) }
-        }
+        val guard = StopSubmissionGuard(StopSubmissionGuard.Reservation("pending")) { release.run { true } }
         val io = TestScheduler()
         val main = TestScheduler()
         val service = StopOrderService(client(), io, main, guard).apply { onPrivateChannelAvailability(true) }
@@ -290,15 +282,15 @@ class StopOrderServiceTest {
                     assertFalse(service.submit(service.confirmation(stopRequest())) { fail("Submitted during recovery") })
                 }
                 assertMainResponsive(main)
-                assertTrue(service.reconcilingSubmission.value)
+                assertEquals(StopSubmissionState.RECOVERY_REQUIRED, service.submissionState.value)
             }
             recovering.get(5, SECONDS)
-            assertTrue(service.reconcilingSubmission.value)
+            assertEquals(StopSubmissionState.RECOVERY_REQUIRED, service.submissionState.value)
             main.triggerActions()
 
-            assertFalse(service.reconcilingSubmission.value)
+            assertEquals(StopSubmissionState.IDLE, service.submissionState.value)
             assertFalse(service.submitting.value)
-            assertNull(stored.pending())
+            assertNull(guard.pending())
             assertTrue(requests.isEmpty())
         } finally {
             worker.shutdownNow()
@@ -316,8 +308,7 @@ class StopOrderServiceTest {
         serviceScheduler.triggerActions()
 
         assertTrue(results.single().exceptionOrNull() is StopOrderService.SubmissionRejected)
-        assertFalse(service.submitting.value)
-        assertFalse(service.reconcilingSubmission.value)
+        assertEquals(StopSubmissionState.IDLE, service.submissionState.value)
         assertEquals(1, requests.count { it.method == "POST" })
 
         submissionStatus = 200
@@ -343,7 +334,7 @@ class StopOrderServiceTest {
 
         assertTrue(results.single().isFailure)
         assertNotNull(guard.pending())
-        assertTrue(service.reconcilingSubmission.value)
+        assertEquals(StopSubmissionState.RECOVERY_REQUIRED, service.submissionState.value)
         assertEquals(100L, service.orders.value.single().parent.id)
         assertFalse(service.submit(confirmation) { fail("Submitted while reconciling") })
         val confirmRecovery = requireNotNull(service.confirmSubmissionRecovery())
@@ -358,15 +349,15 @@ class StopOrderServiceTest {
         assertEquals(0.01, matchingOrder.parent.size, 0.0)
         assertEquals(5000000L, matchingOrder.triggerPrice)
         assertTrue(matchingOrder.triggerVerified)
-        assertTrue(service.reconcilingSubmission.value)
+        assertEquals(StopSubmissionState.RECOVERY_REQUIRED, service.submissionState.value)
         assertFalse(service.submit(confirmation) { fail("Submitted after seeing a matching order") })
         assertEquals(1, requests.count { it.method == "POST" })
 
         assertTrue(confirmRecovery())
         assertFalse(confirmRecovery())
-        assertTrue(service.reconcilingSubmission.value)
+        assertEquals(StopSubmissionState.RECOVERY_REQUIRED, service.submissionState.value)
         serviceScheduler.triggerActions()
-        assertFalse(service.reconcilingSubmission.value)
+        assertEquals(StopSubmissionState.IDLE, service.submissionState.value)
 
         loseSubmissionResponse = false
         assertTrue(service.submit(service.confirmation(stopRequest())) { results += it })
@@ -383,13 +374,13 @@ class StopOrderServiceTest {
         assertTrue(service.submit(service.confirmation(stopRequest())) { results += it })
         serviceScheduler.advanceTimeBy(90, SECONDS)
         assertTrue(results.single().isFailure)
-        assertTrue(service.reconcilingSubmission.value)
+        assertEquals(StopSubmissionState.RECOVERY_REQUIRED, service.submissionState.value)
 
         val confirmRecovery = requireNotNull(service.confirmSubmissionRecovery())
         assertFalse(service.submit(service.confirmation(stopRequest())) { fail("Submitted before recovery was confirmed") })
         assertTrue(confirmRecovery())
         serviceScheduler.triggerActions()
-        assertFalse(service.reconcilingSubmission.value)
+        assertEquals(StopSubmissionState.IDLE, service.submissionState.value)
         assertEquals(1, requests.count { it.method == "POST" })
 
         loseSubmissionResponse = false
@@ -413,7 +404,7 @@ class StopOrderServiceTest {
         serviceScheduler.triggerActions()
 
         assertFalse(confirmRecovery())
-        assertTrue(service.reconcilingSubmission.value)
+        assertEquals(StopSubmissionState.RECOVERY_REQUIRED, service.submissionState.value)
     }
 
     @Test
