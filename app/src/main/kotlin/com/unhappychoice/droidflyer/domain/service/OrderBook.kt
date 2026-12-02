@@ -29,7 +29,7 @@ internal class OrderBookFallback {
     @Volatile private var revision: Long? = 0L
 
     // Calls arrive through the serialized merged board stream.
-    fun acceptUpdate(update: BoardUpdate): Boolean {
+    fun acceptUpdate(update: BoardUpdate): BoardUpdate? {
         when (update.source) {
             BoardSource.SNAPSHOT -> {
                 awaitingBaseline = false
@@ -40,12 +40,19 @@ internal class OrderBookFallback {
                 revision = ++revisionCounter
             }
             BoardSource.DELTA -> {
-                if (awaitingBaseline) return false
+                if (awaitingBaseline) return null
                 if (revision != null) revision = ++revisionCounter
             }
-            BoardSource.REST -> if (isCurrent(update)) awaitingBaseline = false
+            BoardSource.REST -> {
+                if (!isCurrent(update)) return null
+                if (awaitingBaseline) {
+                    awaitingBaseline = false
+                    // Later deltas depend on this baseline and follow it through the queue.
+                    return update.copy(requestRevision = null)
+                }
+            }
         }
-        return true
+        return update
     }
 
     fun requestRevision(): Long? = revision
