@@ -7,6 +7,14 @@ updates:
       time: "12:00"
       timezone: Asia/Tokyo
     open-pull-requests-limit: 20
+    # Remove these ignores when CodeQL supports Kotlin 2.4.30 and later.
+    ignore:
+      - dependency-name: "org.jetbrains.kotlin:kotlin-gradle-plugin"
+        versions: ["[2.4.30,)"]
+      - dependency-name: "org.jetbrains.kotlin:kotlin-stdlib"
+        versions: ["[2.4.30,)"]
+      - dependency-name: "org.jetbrains.kotlin:kotlin-reflect"
+        versions: ["[2.4.30,)"]
   - package-ecosystem: github-actions
     directory: "/"
     schedule:

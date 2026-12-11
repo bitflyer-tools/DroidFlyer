@@ -172,7 +172,7 @@ dependencies {
     implementation 'io.reactivex.rxjava3:rxkotlin:3.0.1'
     implementation 'io.reactivex.rxjava3:rxandroid:3.0.2'
     implementation 'io.socket:socket.io-client:2.1.2'
-    implementation 'org.jetbrains.kotlin:kotlin-stdlib:2.5.0'
+    implementation 'org.jetbrains.kotlin:kotlin-stdlib:2.4.21'
     implementation 'org.jetbrains.kotlin:kotlin-reflect:2.4.21'
 
     testImplementation 'junit:junit:4.13.2'
